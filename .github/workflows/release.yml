@@ -1,7 +1,9 @@
 # One-time setup for npm trusted publishing (OIDC), no NPM_TOKEN secret is needed:
 #   1. GitHub: Settings -> Environments -> New environment "npm" (optionally limited to the tag pattern "v*")
 #   2. npmjs.com: package @mojojs/sql -> Settings -> Trusted Publisher -> GitHub Actions, with organization
-#      "mojolicious", repository "sql.js", workflow filename "release.yml" and environment "npm"
+#      "mojolicious", repository "sql.js", workflow filename "release.yml" and environment "npm". Under "Allowed
+#      actions" also allow "npm publish", new trusted publishers can only stage a release without it (403 "OIDC
+#      permission denied for this action")
 #   3. Optional, after the first release worked: Settings -> Publishing access -> "Require two-factor authentication
 #      and disallow tokens"
 # To release, add a "## vX.Y.Z (date)" section to CHANGELOG.md, set the version in package.json, commit, then push
