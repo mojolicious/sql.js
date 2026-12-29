@@ -1,0 +1,686 @@
+import {Statement} from './statement.ts';
+import {escapeIdentifier} from './util.ts';
+
+interface Context {
+  depth: number;
+  values: any[];
+}
+
+interface ReturningOptions {
+  returning?: any;
+}
+
+interface InsertOptions extends ReturningOptions {
+  onConflict?: any;
+}
+
+interface SelectOptions {
+  for?: any;
+  groupBy?: any;
+  having?: any;
+  limit?: any;
+  offset?: any;
+  orderBy?: any;
+}
+
+// Circular data ends here and not in a stack overflow
+const MAX_DEPTH = 100;
+
+// What PostgreSQL takes at most
+const MAX_VALUES = 65535;
+
+const MAX_OPERATOR = 64;
+
+// Stands for a placeholder until the statement is complete, it cannot be part of valid SQL
+const PLACEHOLDER = '\0';
+
+const NULL = 0;
+const VALUE = 1;
+const OBJECT = 2;
+const ARRAY = 3;
+const SQL = 4;
+
+const NONE: Record<string, any> = Object.freeze({});
+const INSERT_OPTIONS = ['onConflict', 'returning'];
+const RETURNING_OPTIONS = ['returning'];
+const SELECT_OPTIONS = ['for', 'groupBy', 'having', 'limit', 'offset', 'orderBy'];
+
+// An operator is made of words or of symbols, so a key can never bring quotes, parentheses, numbers or names along
+// and be more than an operator. These are the characters PostgreSQL has for operators.
+const SYMBOLS = /^[-+*/<>=~!@#%^&|`?]+$/;
+const WORDS = /^[a-z]+(?:_[a-z]+)*$/;
+
+/**
+ * Generate `DELETE` statement.
+ */
+export function remove(table: any, where?: any, options?: ReturningOptions): Statement {
+  const c = {depth: 0, values: []};
+  const o = checkOptions(options, RETURNING_OPTIONS);
+  return finish(
+    c,
+    `DELETE FROM ${nameOrSQL(c, table)}${conditionsClause(c, 'WHERE', where)}${returningClause(c, o.returning)}`
+  );
+}
+
+/**
+ * Generate `INSERT` statement.
+ */
+export function insert(table: any, data: any, options?: InsertOptions): Statement {
+  const c = {depth: 0, values: []};
+  const o = checkOptions(options, INSERT_OPTIONS);
+  const text = `INSERT INTO ${nameOrSQL(c, table)}${insertData(c, data)}`;
+  return finish(c, text + conflictClause(c, o.onConflict) + returningClause(c, o.returning));
+}
+
+/**
+ * Generate `SELECT` statement.
+ */
+export function select(table: any, fields?: any, where?: any, options?: SelectOptions): Statement {
+  const c = {depth: 0, values: []};
+  const o = checkOptions(options, SELECT_OPTIONS);
+
+  let text = `SELECT ${selectFields(c, fields)} FROM ${selectTables(c, table)}${conditionsClause(c, 'WHERE', where)}`;
+  if (o.groupBy != null) text += ` GROUP BY ${nameList(c, o.groupBy, 'groupBy')}`;
+  text += conditionsClause(c, 'HAVING', o.having);
+  if (o.orderBy != null) {
+    const order = orderBy(c, o.orderBy, '');
+    if (order !== '') text += ` ORDER BY ${order}`;
+  }
+  if (o.limit != null) text += ` LIMIT ${number(c, o.limit, 'limit')}`;
+  if (o.offset != null) text += ` OFFSET ${number(c, o.offset, 'offset')}`;
+  if (o.for != null) text += forClause(c, o.for);
+
+  return finish(c, text);
+}
+
+/**
+ * Generate `UPDATE` statement.
+ */
+export function update(table: any, set: any, where?: any, options?: ReturningOptions): Statement {
+  const c = {depth: 0, values: []};
+  const o = checkOptions(options, RETURNING_OPTIONS);
+  const text = `UPDATE ${nameOrSQL(c, table)} SET ${assignments(c, set)}`;
+  return finish(c, text + conditionsClause(c, 'WHERE', where) + returningClause(c, o.returning));
+}
+
+// A condition that is always true, for a column that still has to be a valid name
+function always(column: string): string {
+  name(column);
+  return '1=1';
+}
+
+function arrayConditions(c: Context, array: any[], useOr: boolean): string {
+  let text = '';
+  let defined = 0;
+
+  for (const element of array) {
+    const kind = kindOf(element);
+    if (kind === NULL || kind === VALUE) throw new Error('Conditions must be objects, arrays or SQL statements');
+
+    const sql = kind === ARRAY && element.length === 0 ? undefined : conditions(c, element);
+    if (sql !== undefined) defined++;
+    if (sql) text += text === '' ? sql : logic(useOr) + sql;
+  }
+
+  // Parentheses depend on how many elements turned into something, even if it was nothing but an empty part
+  return defined > 1 && text !== '' ? `( ${text} )` : text;
+}
+
+function assignments(c: Context, set: any): string {
+  if (kindOf(set) !== OBJECT) throw new Error('Values to set must be an object');
+  const columns = Object.keys(set);
+  if (columns.length === 0) throw new Error('No values to set');
+
+  let text = '';
+  for (const column of columns) {
+    if (text !== '') text += ', ';
+    text += `${name(column)} = ${dataValue(c, set[column])}`;
+  }
+  return text;
+}
+
+function between(c: Context, column: string, not: string, value: any): string {
+  const kind = kindOf(value);
+  const start = `( ${name(column)} ${not}BETWEEN `;
+  if (kind === SQL) return `${start}${embed(c, value)} )`;
+  if (kind !== ARRAY || value.length !== 2) {
+    throw new Error(`Operator "${not}BETWEEN" requires an array with two values or an SQL statement`);
+  }
+  return `${start}${operand(c, value[0])} AND ${operand(c, value[1])} )`;
+}
+
+function bind(c: Context, value: any): string {
+  if (c.values.push(value) > MAX_VALUES) throw new Error(`More than ${MAX_VALUES} values are not supported`);
+  return PLACEHOLDER;
+}
+
+function checkOptions(options: any, known: string[]): Record<string, any> {
+  if (options == null) return NONE;
+  if (kindOf(options) !== OBJECT) throw new Error('Options must be an object');
+  for (const option of Object.keys(options)) {
+    if (known.includes(option) === false) throw new Error(`Unknown option ${show(option)}`);
+  }
+  return options;
+}
+
+// column: value
+function columnCondition(c: Context, column: string, value: any): string {
+  enter(c);
+
+  let text;
+  switch (kindOf(value)) {
+    case NULL:
+      text = `${name(column)} IS NULL`;
+      break;
+    case VALUE:
+      text = `${name(column)} = ${bind(c, value)}`;
+      break;
+    case OBJECT:
+      text = columnOperators(c, column, value, false);
+      break;
+    case ARRAY:
+      text = value.length === 0 ? never(column) : columnValues(c, column, undefined, value, true);
+      break;
+    default:
+      text = `( ${name(column)} ${embed(c, value)} )`;
+  }
+
+  c.depth--;
+  return text;
+}
+
+// column: {operator: value}
+function columnOperator(c: Context, column: string, key: string, value: any): string {
+  const op = operator(key);
+  enter(c);
+
+  let text;
+  switch (op) {
+    case 'in':
+      text = inList(c, column, '', value);
+      break;
+    case 'not_in':
+      text = inList(c, column, 'NOT ', value);
+      break;
+    case 'between':
+      text = between(c, column, '', value);
+      break;
+    case 'not_between':
+      text = between(c, column, 'NOT ', value);
+      break;
+    case 'and':
+    case 'or': {
+      const kind = kindOf(value);
+      if (kind === OBJECT) text = columnOperators(c, column, value, op === 'or');
+      else if (kind === ARRAY && value.length > 0) text = columnValues(c, column, undefined, value, op === 'or');
+      else throw new Error(`Operator ${show(key)} for column ${show(column)} requires an object or an array`);
+      break;
+    }
+    case 'is':
+      if (value !== null) throw new Error(`Operator ${show(key)} can only take null as argument`);
+      text = `${name(column)} IS NULL`;
+      break;
+    case 'is_not':
+    case 'not':
+      if (value !== null) throw new Error(`Operator ${show(key)} can only take null as argument`);
+      text = `${name(column)} IS NOT NULL`;
+      break;
+    case 'ident':
+      text = `${name(column)} = ${name(value)}`;
+      break;
+    case 'value':
+      text = value === null ? `${name(column)} IS NULL` : `${name(column)} = ${bind(c, defined(value))}`;
+      break;
+    default:
+      text = comparison(c, column, key, op, value);
+  }
+
+  c.depth--;
+  return text;
+}
+
+// column: {operator: value, ...}
+function columnOperators(c: Context, column: string, operators: Record<string, any>, useOr: boolean): string {
+  const keys = Object.keys(operators);
+  if (keys.length === 0) throw new Error(`Column ${show(column)} has an empty object for a condition`);
+
+  let text = '';
+  for (const key of keys) {
+    const sql = columnOperator(c, column, key, operators[key]);
+    text += text === '' ? sql : logic(useOr) + sql;
+  }
+  return keys.length > 1 ? `( ${text} )` : text;
+}
+
+// One condition per value, with the operator if there is one
+function columnValues(c: Context, column: string, key: string | undefined, values: any[], useOr: boolean): string {
+  let text = '';
+  for (const value of values) {
+    const sql = key === undefined ? columnCondition(c, column, value) : columnOperator(c, column, key, value);
+    text += text === '' ? sql : logic(useOr) + sql;
+  }
+  return values.length > 1 ? `( ${text} )` : text;
+}
+
+// An operator that is nothing special
+function comparison(c: Context, column: string, key: string, op: string, value: any): string {
+  const kind = kindOf(value);
+
+  // One of the values has to match, or all of them for an operator that excludes. Without values that is never true
+  // for the first, and always true for the second.
+  if (kind === ARRAY) {
+    const all = op === '<>' || op === 'is_distinct_from' || op.startsWith('!') || op.startsWith('not_');
+    if (value.length > 0) return columnValues(c, column, key, value, all === false);
+    return all === true ? always(column) : never(column);
+  }
+
+  if (kind === NULL) {
+    const is = nullOperator(op);
+    if (is === undefined) throw new Error(`Operator ${show(key)} does not support null`);
+    return `${name(column)} ${is}`;
+  }
+
+  return `${name(column)} ${op.toUpperCase().replaceAll('_', ' ')} ${operand(c, value)}`;
+}
+
+// $operator: value
+function conditionOperator(c: Context, key: string, value: any): string | undefined {
+  const op = operator(key);
+  enter(c);
+
+  let sql;
+  switch (op) {
+    case 'and':
+    case 'or': {
+      const kind = kindOf(value);
+      if (kind === OBJECT) sql = objectConditions(c, value, op === 'or', true);
+      else if (kind === ARRAY) sql = arrayConditions(c, value, op === 'or');
+      else throw new Error(`Operator ${show(key)} requires an object or an array`);
+      break;
+    }
+    case 'not':
+      sql = `(NOT ${operand(c, value)})`;
+      break;
+    case 'ident':
+      sql = name(value);
+      break;
+    case 'value':
+      sql = bind(c, defined(value));
+      break;
+    default:
+      throw new Error(`Unknown operator ${show(key)}`);
+  }
+
+  c.depth--;
+  return sql;
+}
+
+// Nothing (undefined), an empty part that still counts for parentheses (empty string), or SQL. An SQL statement gets
+// parentheses, because it is combined with other conditions here and has to keep its meaning.
+function conditions(c: Context, value: any): string | undefined {
+  enter(c);
+
+  let sql;
+  switch (kindOf(value)) {
+    case NULL:
+      break;
+    case OBJECT:
+      sql = objectConditions(c, value, false, false);
+      break;
+    case ARRAY:
+      sql = arrayConditions(c, value, true);
+      break;
+    case SQL:
+      sql = `( ${embed(c, value)} )`;
+      break;
+    default:
+      throw new Error('Conditions must be objects, arrays or SQL statements');
+  }
+
+  c.depth--;
+  return sql;
+}
+
+// All conditions of a statement, where an SQL statement stands alone and needs no parentheses
+function conditionsClause(c: Context, keyword: string, value: any): string {
+  if (value == null) return '';
+  const sql = value instanceof Statement ? embed(c, value) : conditions(c, value);
+  return sql ? ` ${keyword} ${sql}` : '';
+}
+
+function conflictClause(c: Context, value: any): string {
+  if (value == null) return '';
+  if (value === 'nothing') return ' ON CONFLICT DO NOTHING';
+  if (value instanceof Statement) return ` ON CONFLICT ${embed(c, value)}`;
+  if (Array.isArray(value) === false || value.length !== 2) {
+    throw new Error('onConflict must be "nothing", an SQL statement or in the form [target, set]');
+  }
+  return ` ON CONFLICT (${nameList(c, value[0], 'onConflict target')}) DO UPDATE SET ${assignments(c, value[1])}`;
+}
+
+// Values of INSERT and UPDATE are data, whatever they look like, and only an SQL statement is SQL
+function dataValue(c: Context, value: any): string {
+  return kindOf(value) === SQL ? embed(c, value) : bind(c, value);
+}
+
+function defined(value: any): any {
+  if (value === undefined) throw new Error('Undefined is not supported as a condition or value, use null for NULL');
+  return value;
+}
+
+// An SQL statement as part of this one, with its values
+function embed(c: Context, statement: Statement): string {
+  const parts = statement.parts;
+  const values = statement.values;
+
+  let text = parts[0];
+  for (let i = 1; i < parts.length; i++) text += bind(c, values[i - 1]) + parts[i];
+  if (!text) throw new Error('SQL statements must not be empty');
+  return text;
+}
+
+function enter(c: Context): void {
+  if (++c.depth > MAX_DEPTH) throw new Error('Data structure is nested too deeply');
+}
+
+// A NUL that was not written for a value would shift all values that follow it
+function finish(c: Context, text: string): Statement {
+  const parts = text.split(PLACEHOLDER);
+  if (parts.length !== c.values.length + 1) throw new Error('SQL statements must not contain NUL characters');
+  return new Statement(parts, c.values);
+}
+
+function forClause(c: Context, value: any): string {
+  if (value === 'update') return ' FOR UPDATE';
+  if (value instanceof Statement) return ` FOR ${embed(c, value)}`;
+  throw new Error('for must be "update" or an SQL statement');
+}
+
+// column IN ( value, ... )
+function inList(c: Context, column: string, not: string, value: any): string {
+  const kind = kindOf(value);
+  if (kind === SQL) return `${name(column)} ${not}IN ( ${embed(c, value)} )`;
+  if (kind !== ARRAY) throw new Error(`Operator "${not}IN" requires an array or an SQL statement`);
+  if (value.length === 0) return not === '' ? never(column) : always(column);
+
+  let text = '';
+  for (const element of value) {
+    if (element === null) throw new Error(`Null is not supported in lists for the "${not}IN" operator`);
+    text += text === '' ? operand(c, element) : `, ${operand(c, element)}`;
+  }
+  return `${name(column)} ${not}IN ( ${text} )`;
+}
+
+function insertData(c: Context, data: any): string {
+  const kind = kindOf(data);
+  if (kind === SQL) return ` ${embed(c, data)}`;
+  if (kind === ARRAY) return insertRows(c, data);
+  if (kind !== OBJECT) throw new Error('Values to insert must be an object, an array of objects or an SQL statement');
+
+  const columns = Object.keys(data);
+  if (columns.length === 0) throw new Error('No values to insert');
+
+  let names = '';
+  let values = '';
+  for (const column of columns) {
+    if (names !== '') {
+      names += ', ';
+      values += ', ';
+    }
+    names += name(column);
+    values += dataValue(c, data[column]);
+  }
+  return ` (${names}) VALUES (${values})`;
+}
+
+// Rows with the columns of all of them, and DEFAULT where one is missing
+function insertRows(c: Context, rows: any[]): string {
+  const columns = new Set<string>();
+  for (const row of rows) {
+    if (kindOf(row) !== OBJECT) throw new Error('Rows to insert must all be objects');
+    for (const column of Object.keys(row)) columns.add(column);
+  }
+  if (columns.size === 0) throw new Error('No values to insert');
+
+  let names = '';
+  for (const column of columns) names += names === '' ? name(column) : `, ${name(column)}`;
+
+  let values = '';
+  for (const row of rows) {
+    let text = '';
+    for (const column of columns) {
+      if (text !== '') text += ', ';
+      text += Object.hasOwn(row, column) ? dataValue(c, row[column]) : 'DEFAULT';
+    }
+    values += values === '' ? `(${text})` : `, (${text})`;
+  }
+
+  return ` (${names}) VALUES ${values}`;
+}
+
+// [table, column, column of the first table, ...], with the type of the join in front if there is one
+function join(first: string | undefined, parts: any[]): string {
+  const length = parts.length;
+  if (length < 3) throw new Error('Joins must be in the form [table, column, column]');
+
+  let text = ' JOIN ';
+  let offset = 0;
+  if (length % 2 === 0) {
+    const type = parts[0];
+    if (typeof type !== 'string' || /^[a-z ]+$/i.test(type) === false) {
+      throw new Error('Join types must be words like "left"');
+    }
+    text = ` ${type.toUpperCase()} JOIN `;
+    offset = 1;
+  }
+
+  const table = parts[offset];
+  text += `${name(table)} ON (`;
+  for (let i = offset + 1; i + 1 < length; i += 2) {
+    if (i > offset + 1) text += ' AND ';
+    text += `${joinColumn(table, parts[i])} = ${joinColumn(first, parts[i + 1])}`;
+  }
+  return `${text})`;
+}
+
+// A column gets the name of its table, unless it comes with one
+function joinColumn(table: string | undefined, column: any): string {
+  if (typeof column === 'string' && column.indexOf('.') > 0) return name(column);
+  if (table === undefined) throw new Error('Joins need a table to join with');
+  return `${name(table)}.${name(column)}`;
+}
+
+// NULL is no value, and functions are not data
+function kindOf(value: any): number {
+  if (value === null) return NULL;
+
+  const type = typeof value;
+  if (type !== 'object') {
+    if (type === 'function' || type === 'symbol') throw new Error(`A ${type} is not supported as a condition or value`);
+    defined(value);
+    return VALUE;
+  }
+
+  if (Array.isArray(value)) return ARRAY;
+  if (value instanceof Statement) return SQL;
+
+  // Only plain objects are taken apart, everything else is for the database driver
+  const prototype = Object.getPrototypeOf(value);
+  return prototype === Object.prototype || prototype === null ? OBJECT : VALUE;
+}
+
+function logic(useOr: boolean): string {
+  return useOr === true ? ' OR ' : ' AND ';
+}
+
+// Names are quoted part by part, and "*" stays what it is
+function name(value: any): string {
+  if (typeof value !== 'string') throw new Error('Names must be strings');
+  if (value === '') throw new Error('Names must not be empty');
+  if (value.includes(PLACEHOLDER)) throw new Error('Names must not contain NUL characters');
+  if (value.includes('.') === false) return value === '*' ? value : escapeIdentifier(value);
+
+  let text = '';
+  for (const part of value.split('.')) {
+    if (part === '') throw new Error(`Name ${show(value)} has an empty part`);
+    if (text !== '') text += '.';
+    text += part === '*' ? part : escapeIdentifier(part);
+  }
+  return text;
+}
+
+// A name, an SQL statement, or a list of them
+function nameList(c: Context, value: any, what: string): string {
+  if (Array.isArray(value) === false) return nameOrSQL(c, value);
+  if (value.length === 0) throw new Error(`${what} must not be empty`);
+
+  let text = '';
+  for (const element of value) text += text === '' ? nameOrSQL(c, element) : `, ${nameOrSQL(c, element)}`;
+  return text;
+}
+
+function nameOrSQL(c: Context, value: any): string {
+  return value instanceof Statement ? embed(c, value) : name(value);
+}
+
+// A condition that is never true, for a column that still has to be a valid name
+function never(column: string): string {
+  name(column);
+  return '0=1';
+}
+
+// What comparing with NULL means for an operator, if it means anything
+function nullOperator(op: string): string | undefined {
+  if (op === '=' || op === 'like') return 'IS NULL';
+  if (op === '!=' || op === '<>' || op === 'not_like') return 'IS NOT NULL';
+  return undefined;
+}
+
+function number(c: Context, value: any, what: string): string {
+  if (kindOf(value) !== VALUE) throw new Error(`${what} must be a number`);
+  return bind(c, value);
+}
+
+// {column: value, $operator: value, ...}
+function objectConditions(c: Context, object: Record<string, any>, useOr: boolean, counts: boolean) {
+  const keys = Object.keys(object);
+  if (keys.length === 0) return undefined;
+  if (keys.length === 1) {
+    const sql = pair(c, keys[0], object[keys[0]]);
+    return counts === true && sql === undefined ? '' : sql;
+  }
+
+  // Parentheses depend on the number of keys, not on how many of them turn into SQL
+  let text = '';
+  for (const key of keys) {
+    const sql = pair(c, key, object[key]);
+    if (sql) text += text === '' ? sql : logic(useOr) + sql;
+  }
+  return text === '' ? text : `( ${text} )`;
+}
+
+// Something that has to turn into SQL, because there is no way to leave it out
+function operand(c: Context, value: any): string {
+  if (kindOf(value) === VALUE) return bind(c, value);
+  const sql = conditions(c, value);
+  if (!sql) throw new Error('Null and empty conditions are not supported here');
+  return sql;
+}
+
+// Lower case words with underscores between them: "notIn", "NOT IN" and "$not_in" are all "not_in"
+function operator(key: string): string {
+  const op = key.length > 1 && key.startsWith('$') ? key.slice(1) : key;
+  if (op.length > MAX_OPERATOR) throw new Error(`Operator ${show(key)} is too long`);
+  if (WORDS.test(op)) return op;
+
+  // Symbols that start a comment are not an operator
+  if (SYMBOLS.test(op) && op.includes('--') === false && op.includes('/*') === false) return op;
+
+  const words = op
+    .replace(/([a-z])([A-Z])/g, '$1_$2')
+    .replace(/ +/g, '_')
+    .toLowerCase();
+  if (WORDS.test(words) === false) throw new Error(`Operator ${show(key)} contains unsupported characters`);
+  return words;
+}
+
+function orderBy(c: Context, value: any, direction: string): string {
+  enter(c);
+
+  let text = '';
+  const kind = kindOf(value);
+  if (kind === ARRAY) {
+    for (const element of value) {
+      const sql = orderBy(c, element, direction);
+      if (sql !== '') text += text === '' ? sql : `, ${sql}`;
+    }
+  } else if (kind === OBJECT) {
+    const keys = Object.keys(value);
+    const key = keys[0];
+    if (direction !== '' || keys.length !== 1 || (key !== 'asc' && key !== 'desc')) {
+      throw new Error('Objects in orderBy must have exactly one key, "asc" or "desc", and cannot be nested');
+    }
+    text = orderBy(c, value[key], key === 'asc' ? ' ASC' : ' DESC');
+  } else if (kind === SQL) {
+    text = embed(c, value) + direction;
+  } else {
+    text = name(value) + direction;
+  }
+
+  c.depth--;
+  return text;
+}
+
+// key: value
+function pair(c: Context, key: string, value: any): string | undefined {
+  if (key.length > 1 && key.startsWith('$')) return conditionOperator(c, key, value);
+  return columnCondition(c, key, value);
+}
+
+function returningClause(c: Context, value: any): string {
+  return value == null ? '' : ` RETURNING ${nameList(c, value, 'returning')}`;
+}
+
+// Names, [name, alias] pairs and SQL statements
+function selectFields(c: Context, fields: any): string {
+  if (fields == null) return '*';
+  if (Array.isArray(fields) === false) return nameOrSQL(c, fields);
+  if (fields.length === 0) throw new Error('Fields must not be empty');
+
+  let text = '';
+  for (const field of fields) {
+    if (text !== '') text += ', ';
+    if (Array.isArray(field) === false) text += nameOrSQL(c, field);
+    else if (field.length !== 2) throw new Error('Field aliases must be in the form [name, alias]');
+    else text += `${nameOrSQL(c, field[0])} AS ${nameOrSQL(c, field[1])}`;
+  }
+  return text;
+}
+
+// A table, or a list of tables and joins with the first of them
+function selectTables(c: Context, tables: any): string {
+  if (Array.isArray(tables) === false) return nameOrSQL(c, tables);
+
+  let text = '';
+  let others = '';
+  let first;
+  for (const table of tables) {
+    if (Array.isArray(table)) continue;
+    if (text !== '') others += `, ${nameOrSQL(c, table)}`;
+    else if (typeof table === 'string') first = table;
+    if (text === '') text = nameOrSQL(c, table);
+  }
+  if (text === '') throw new Error('At least one table is required');
+
+  // JOIN binds more tightly than a comma and would not see the first table behind the others. Joins have no values,
+  // so writing them first leaves the values of the other tables in the right order.
+  for (const table of tables) {
+    if (Array.isArray(table)) text += join(first, table);
+  }
+  return text + others;
+}
+
+// For error messages: the start of a name, on one line
+function show(value: string): string {
+  return JSON.stringify(value.slice(0, 60));
+}

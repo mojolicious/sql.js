@@ -9,6 +9,11 @@ This package strictly follows [Semantic Versioning](https://semver.org).
 
   * Removed support for Node.js versions older than 22.19.
 
+### Features
+
+  * Added `sql.select`, `sql.insert`, `sql.update` and `sql.delete` functions to generate statements from data
+    structures.
+
 ## v2.0.0 (2026-10-24)
 
 ### Breaking Changes

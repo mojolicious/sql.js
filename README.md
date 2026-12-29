@@ -60,6 +60,53 @@ For databases that do not support numbered placeholders like `$1` and `$2`, you 
 const {text, values} = sql`SELECT * FROM users WHERE name = ${'root'}`.toQuery({placeholder: '?'});
 ```
 
+## Generating Statements
+
+Common statements can also be generated from data structures, with `sql.select`, `sql.insert`, `sql.update` and
+`sql.delete`. They return the same kind of statement the tagged template literal does.
+
+```js
+// {text: 'SELECT * FROM "users" WHERE "name" = $1', values: ['sebastian']}
+const {text, values} = sql.select('users', '*', {name: 'sebastian'}).toQuery();
+```
+
+Objects are conditions, arrays are alternatives, and for anything but equality there are operators.
+
+```js
+// SELECT "id", "name" FROM "users" WHERE ( "active" = $1 AND "role" IN ( $2, $3 ) AND "age" >= $4 ) ORDER BY "name"
+//   DESC LIMIT $5
+// [true, 'admin', 'editor', 18, 10]
+sql.select('users', ['id', 'name'], {active: true, role: {in: ['admin', 'editor']}, age: {'>=': 18}},
+  {orderBy: {desc: 'name'}, limit: 10});
+
+// INSERT INTO "users" ("name", "email") VALUES ($1, $2) ON CONFLICT ("email") DO UPDATE SET "name" = $3 RETURNING "id"
+// ['sri', 'sri@example.com', 'sri']
+sql.insert('users', {name: 'sri', email: 'sri@example.com'}, {onConflict: ['email', {name: 'sri'}], returning: 'id'});
+
+// UPDATE "users" SET "name" = $1 WHERE "id" = $2
+// ['sri', 23]
+sql.update('users', {name: 'sri'}, {id: 23});
+
+// DELETE FROM "users" WHERE "id" = $1
+// [23]
+sql.delete('users', {id: 23});
+```
+
+Strings are names or values, and never SQL. Names are quoted, and values become placeholders. Whatever does not fit
+into a data structure is a statement of its own, and those can be used in place of almost anything.
+
+```js
+// UPDATE "users" SET "logins" = logins + 1, "name" = lower($1) WHERE ( "seen" < now() - interval '1 day' )
+// ['SRI']
+sql.update('users', {logins: sql`logins + 1`, name: sql`lower(${'SRI'})`}, {seen: sql`< now() - interval '1 day'`});
+
+// SELECT count(*) FROM "users" WHERE "id" IN ( SELECT "user_id" FROM "posts" WHERE "published" = $1 )
+// [true]
+sql.select('users', sql`count(*)`, {id: {in: sql.select('posts', ['user_id'], {published: true})}});
+```
+
+The [tutorial](https://github.com/mojolicious/sql.js/blob/main/docs/Tutorial.md) shows everything that can be generated.
+
 ### Editor Support
 
 * [Visual Studio Code](https://marketplace.visualstudio.com/items?itemName=kraih.javascript-tmpl-support)
