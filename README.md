@@ -123,10 +123,6 @@ sqlite.select('users', ['id'], {name: 'sri'}, {offset: 20});
 
 The [tutorial](https://github.com/mojolicious/sql.js/blob/main/docs/Tutorial.md) shows everything that can be generated.
 
-### Editor Support
-
-* [Visual Studio Code](https://marketplace.visualstudio.com/items?itemName=kraih.javascript-tmpl-support)
-
 ## Installation
 
 All you need is Node.js 22.19.0 (or newer).
