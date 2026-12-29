@@ -1,5 +1,5 @@
 <p align="center">
-  <a href="https://mojojs.org">
+  <a href="https://mojolicious.github.io/mojo.js/">
     <img src="https://github.com/mojolicious/mojo.js/blob/main/docs/images/logo.png?raw=true" style="margin: 0 auto;">
   </a>
 </p>
@@ -66,11 +66,16 @@ const {text, values} = sql`SELECT * FROM users WHERE name = ${'root'}`.toQuery({
 
 ## Installation
 
-All you need is Node.js 22.18.0 (or newer).
+All you need is Node.js 22.19.0 (or newer).
 
 ```
 $ npm install @mojojs/sql
 ```
+
+## Development
+
+To make a release, add a `CHANGELOG.md` entry, set the version in `package.json`, commit, then push the tag `vX.Y.Z`.
+GitHub Actions will publish the package to npm.
 
 ## Support
 

@@ -3,6 +3,12 @@
 
 This package strictly follows [Semantic Versioning](https://semver.org).
 
+## v3.0.0 (unreleased)
+
+### Breaking Changes
+
+  * Removed support for Node.js versions older than 22.19.
+
 ## v2.0.0 (2026-10-24)
 
 ### Breaking Changes

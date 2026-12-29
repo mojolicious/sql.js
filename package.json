@@ -17,30 +17,33 @@
   "bugs": {
     "url": "https://github.com/mojolicious/sql.js/issues"
   },
-  "homepage": "https://mojojs.org",
+  "homepage": "https://mojolicious.github.io/mojo.js/",
   "scripts": {
-    "build": "npx tsc -p tsconfig.json",
-    "check": "npx tsc --noEmit -p tsconfig.json",
+    "build": "tsc -p tsconfig.json",
+    "check": "tsc --noEmit -p tsconfig.json",
+    "check:package": "sh test/support/package/check.sh",
     "clean": "rm -rf lib",
-    "coverage": "tap build && c8 tap --disable-coverage --allow-empty-coverage test/*.js",
-    "coverage:ci": "tap build && c8 --reporter lcovonly tap --disable-coverage --allow-empty-coverage test/*.js",
+    "coverage": "c8 node --test test/*.js",
+    "coverage:ci": "c8 --reporter lcovonly node --test test/*.js",
     "lint": "eslint",
-    "lint:fix": "npm run lint -- --fix",
+    "lint:fix": "eslint --fix",
     "prepublishOnly": "npm run clean && npm run build",
-    "publish:minor": "npm version minor && npm publish",
-    "publish:patch": "npm version patch && npm publish",
-    "test": "tap build && tap --disable-coverage --allow-empty-coverage test/*.js",
-    "check:package": "sh test/support/package/check.sh"
+    "test": "node --test test/*.js"
   },
-  "exports": "./lib/sql.js",
-  "types": "./lib/sql.d.ts",
   "type": "module",
+  "exports": {
+    ".": {
+      "types": "./lib/sql.d.ts",
+      "default": "./lib/sql.js"
+    }
+  },
   "files": [
     "lib/"
   ],
   "devDependencies": {
     "@eslint/js": "^10.0.1",
     "@types/node": "^26.0.1",
+    "@typescript/native": "npm:typescript@^7.1.2",
     "c8": "^12.0.0",
     "eslint": "^10.3.0",
     "eslint-config-prettier": "^10.1.8",
@@ -50,16 +53,10 @@
     "eslint-plugin-prettier": "^5.5.5",
     "globals": "^17.6.0",
     "prettier": "^3.8.3",
-    "tap": "^21.8.0",
-    "typescript": "^6.0.3",
+    "typescript": "npm:@typescript/typescript6@^6.0.2",
     "typescript-eslint": "^8.59.2"
   },
   "engines": {
-    "node": ">= 22.18"
-  },
-  "tap": {
-    "plugin": [
-      "!@tapjs/typescript"
-    ]
+    "node": ">= 22.19"
   }
 }
