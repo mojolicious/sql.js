@@ -1,13 +1,14 @@
 import assert from 'node:assert/strict';
 import {readFileSync} from 'node:fs';
 import test from 'node:test';
-import {escapeIdentifier, escapeLiteral, sql, sqlUnsafe, Statement} from '../src/sql.ts';
+import {escapeIdentifier, escapeLiteral, sql, sqlUnsafe, SQLGenerator, Statement} from '../src/sql.ts';
 
-// What examples can use without importing it
-const api = {escapeIdentifier, escapeLiteral, sql, sqlUnsafe, Statement};
+// What examples can use without importing or making it
+const api = {escapeIdentifier, escapeLiteral, generator: new SQLGenerator(), sql, sqlUnsafe, SQLGenerator, Statement};
 
+// In a block of its own, so an example can make a generator too
 function evaluate(code) {
-  return new Function(...Object.keys(api), code)(...Object.values(api));
+  return new Function(...Object.keys(api), `{\n${code}\n}`)(...Object.values(api));
 }
 
 // The comment above an example says what it generates: a statement that can be followed by a line with its values,

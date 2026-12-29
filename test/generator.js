@@ -1,88 +1,92 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import {sql, sqlUnsafe, Statement} from '../src/sql.ts';
+import {sql, sqlUnsafe, SQLGenerator, Statement} from '../src/sql.ts';
 
 test('Generator', async t => {
+  const generator = new SQLGenerator();
+
   await t.test('Select', async t => {
-    assert.ok(sql.select('users') instanceof Statement);
-    assert.deepEqual(sql.select('users').toQuery(), {text: 'SELECT * FROM "users"', values: []});
-    assert.deepEqual(sql.select('users', '*', {id: 23}).toQuery(), {
+    assert.ok(generator.select('users') instanceof Statement);
+    assert.deepEqual(generator.select('users').toQuery(), {text: 'SELECT * FROM "users"', values: []});
+    assert.deepEqual(generator.select('users', '*', {id: 23}).toQuery(), {
       text: 'SELECT * FROM "users" WHERE "id" = $1',
       values: [23]
     });
 
     await t.test('Fields', () => {
-      assert.equal(sql.select('users', ['id', 'name']).toString(), 'SELECT "id", "name" FROM "users"');
-      assert.equal(sql.select('users', 'id').toString(), 'SELECT "id" FROM "users"');
-      assert.equal(sql.select('users', null).toString(), 'SELECT * FROM "users"');
-      assert.equal(sql.select('users', ['users.*', '*']).toString(), 'SELECT "users".*, * FROM "users"');
+      assert.equal(generator.select('users', ['id', 'name']).toString(), 'SELECT "id", "name" FROM "users"');
+      assert.equal(generator.select('users', 'id').toString(), 'SELECT "id" FROM "users"');
+      assert.equal(generator.select('users', null).toString(), 'SELECT * FROM "users"');
+      assert.equal(generator.select('users', ['users.*', '*']).toString(), 'SELECT "users".*, * FROM "users"');
       assert.equal(
-        sql.select('users', ['id', ['name', 'user_name']]).toString(),
+        generator.select('users', ['id', ['name', 'user_name']]).toString(),
         'SELECT "id", "name" AS "user_name" FROM "users"'
       );
-      assert.equal(sql.select('users', sql`count(*)`).toString(), 'SELECT count(*) FROM "users"');
+      assert.equal(generator.select('users', sql`count(*)`).toString(), 'SELECT count(*) FROM "users"');
       assert.equal(
-        sql.select('users', [sql`count(*)`, sql`max(age) AS oldest`]).toString(),
+        generator.select('users', [sql`count(*)`, sql`max(age) AS oldest`]).toString(),
         'SELECT count(*), max(age) AS oldest FROM "users"'
       );
       assert.equal(
-        sql.select('users', [[sql`count(*)`, 'total']]).toString(),
+        generator.select('users', [[sql`count(*)`, 'total']]).toString(),
         'SELECT count(*) AS "total" FROM "users"'
       );
       assert.deepEqual(
-        sql.select('users', [[sql`(${sql.select('posts', sql`count(*)`, {id: 1})})`, 'posts']]).toQuery(),
+        generator.select('users', [[sql`(${generator.select('posts', sql`count(*)`, {id: 1})})`, 'posts']]).toQuery(),
         {
           text: 'SELECT (SELECT count(*) FROM "posts" WHERE "id" = $1) AS "posts" FROM "users"',
           values: [1]
         }
       );
-      assert.deepEqual(sql.select('users', ['id', sql`age > ${18} AS adult`]).toQuery(), {
+      assert.deepEqual(generator.select('users', ['id', sql`age > ${18} AS adult`]).toQuery(), {
         text: 'SELECT "id", age > $1 AS adult FROM "users"',
         values: [18]
       });
     });
 
     await t.test('Tables', () => {
-      assert.equal(sql.select(sql`users AS u`, ['u.name']).toString(), 'SELECT "u"."name" FROM users AS u');
+      assert.equal(generator.select(sql`users AS u`, ['u.name']).toString(), 'SELECT "u"."name" FROM users AS u');
       assert.equal(
-        sql.select(['users', 'roles'], ['users.name', 'roles.name'], {'users.role_id': {ident: 'roles.id'}}).toString(),
+        generator
+          .select(['users', 'roles'], ['users.name', 'roles.name'], {'users.role_id': {ident: 'roles.id'}})
+          .toString(),
         'SELECT "users"."name", "roles"."name" FROM "users", "roles" WHERE "users"."role_id" = "roles"."id"'
       );
     });
 
     await t.test('Joins', () => {
       assert.equal(
-        sql.select(['users', 'roles', ['posts', 'user_id', 'id']]).toString(),
+        generator.select(['users', 'roles', ['posts', 'user_id', 'id']]).toString(),
         'SELECT * FROM "users" JOIN "posts" ON ("posts"."user_id" = "users"."id"), "roles"'
       );
       assert.deepEqual(
-        sql.select(['users', sql`(SELECT ${1}) AS one`, ['posts', 'user_id', 'id']], sql`${2}`).toQuery(),
+        generator.select(['users', sql`(SELECT ${1}) AS one`, ['posts', 'user_id', 'id']], sql`${2}`).toQuery(),
         {
           text: 'SELECT $1 FROM "users" JOIN "posts" ON ("posts"."user_id" = "users"."id"), (SELECT $2) AS one',
           values: [2, 1]
         }
       );
       assert.equal(
-        sql.select(['users', ['posts', 'user_id', 'id']], ['users.name', 'posts.title']).toString(),
+        generator.select(['users', ['posts', 'user_id', 'id']], ['users.name', 'posts.title']).toString(),
         'SELECT "users"."name", "posts"."title" FROM "users" JOIN "posts" ON ("posts"."user_id" = "users"."id")'
       );
       assert.equal(
-        sql.select(['users', ['left', 'posts', 'user_id', 'id']]).toString(),
+        generator.select(['users', ['left', 'posts', 'user_id', 'id']]).toString(),
         'SELECT * FROM "users" LEFT JOIN "posts" ON ("posts"."user_id" = "users"."id")'
       );
       assert.equal(
-        sql.select(['users', ['right outer', 'posts', 'user_id', 'id']]).toString(),
+        generator.select(['users', ['right outer', 'posts', 'user_id', 'id']]).toString(),
         'SELECT * FROM "users" RIGHT OUTER JOIN "posts" ON ("posts"."user_id" = "users"."id")'
       );
       assert.equal(
-        sql
+        generator
           .select(['users', ['posts', 'user_id', 'id', 'site', 'site'], ['left', 'roles', 'id', 'role_id']])
           .toString(),
         'SELECT * FROM "users" JOIN "posts" ON ("posts"."user_id" = "users"."id" AND "posts"."site" = "users"."site")' +
           ' LEFT JOIN "roles" ON ("roles"."id" = "users"."role_id")'
       );
       assert.equal(
-        sql
+        generator
           .select(['users', ['posts', 'user_id', 'id'], ['left', 'comments', 'comments.post_id', 'posts.id']])
           .toString(),
         'SELECT * FROM "users" JOIN "posts" ON ("posts"."user_id" = "users"."id")' +
@@ -92,19 +96,21 @@ test('Generator', async t => {
 
     await t.test('Names', () => {
       assert.deepEqual(
-        sql.select('public.users', ['id', 'users.order', ['first name', 'name']], {'users.group': 'admin'}).toQuery(),
+        generator
+          .select('public.users', ['id', 'users.order', ['first name', 'name']], {'users.group': 'admin'})
+          .toQuery(),
         {
           text: 'SELECT "id", "users"."order", "first name" AS "name" FROM "public"."users" WHERE "users"."group" = $1',
           values: ['admin']
         }
       );
-      assert.equal(sql.select('odd"name', ['users.*']).toString(), 'SELECT "users".* FROM "odd""name"');
+      assert.equal(generator.select('odd"name', ['users.*']).toString(), 'SELECT "users".* FROM "odd""name"');
     });
   });
 
   await t.test('Where', async t => {
     const where = (conditions, text, values = []) => {
-      assert.deepEqual(sql.select('t', '*', conditions).toQuery(), {text: `SELECT * FROM "t"${text}`, values});
+      assert.deepEqual(generator.select('t', '*', conditions).toQuery(), {text: `SELECT * FROM "t"${text}`, values});
     };
 
     await t.test('Values', () => {
@@ -209,7 +215,7 @@ test('Generator', async t => {
         [100]
       );
       where(
-        {age: {'>': 18}, id: {in: sql.select('posts', ['user_id'], {published: true})}, name: 'sri'},
+        {age: {'>': 18}, id: {in: generator.select('posts', ['user_id'], {published: true})}, name: 'sri'},
         ' WHERE ( "age" > $1 AND "id" IN ( SELECT "user_id" FROM "posts" WHERE "published" = $2 ) AND "name" = $3 )',
         [18, true, 'sri']
       );
@@ -267,7 +273,7 @@ test('Generator', async t => {
         [1]
       );
       where(
-        {id: {'=': sql.select('posts', sql`max(user_id)`, {published: true})}, active: true},
+        {id: {'=': generator.select('posts', sql`max(user_id)`, {published: true})}, active: true},
         ' WHERE ( "id" = ( SELECT max(user_id) FROM "posts" WHERE "published" = $1 ) AND "active" = $2 )',
         [true, true]
       );
@@ -307,7 +313,7 @@ test('Generator', async t => {
 
   await t.test('Options', async t => {
     const select = (options, text, values = []) => {
-      assert.deepEqual(sql.select('users', '*', null, options).toQuery(), {
+      assert.deepEqual(generator.select('users', '*', null, options).toQuery(), {
         text: `SELECT * FROM "users"${text}`,
         values
       });
@@ -334,7 +340,7 @@ test('Generator', async t => {
 
     await t.test('GROUP BY and HAVING', () => {
       assert.equal(
-        sql.select('users', ['role', sql`count(*)`], null, {groupBy: ['role']}).toString(),
+        generator.select('users', ['role', sql`count(*)`], null, {groupBy: ['role']}).toString(),
         'SELECT "role", count(*) FROM "users" GROUP BY "role"'
       );
       select({groupBy: 'role'}, ' GROUP BY "role"');
@@ -351,7 +357,9 @@ test('Generator', async t => {
     await t.test('All of them', () => {
       const options = {for: 'update', offset: 20, limit: 10, orderBy: 'role', having: sql`count(*) > ${5}`};
       assert.deepEqual(
-        sql.select('users', ['role', sql`${1} AS one`], {active: true}, {...options, groupBy: ['role']}).toQuery(),
+        generator
+          .select('users', ['role', sql`${1} AS one`], {active: true}, {...options, groupBy: ['role']})
+          .toQuery(),
         {
           text:
             'SELECT "role", $1 AS one FROM "users" WHERE "active" = $2 GROUP BY "role" HAVING count(*) > $3' +
@@ -363,29 +371,29 @@ test('Generator', async t => {
   });
 
   await t.test('Insert', async t => {
-    assert.deepEqual(sql.insert('users', {name: 'sri', email: 'sri@example.com'}).toQuery(), {
+    assert.deepEqual(generator.insert('users', {name: 'sri', email: 'sri@example.com'}).toQuery(), {
       text: 'INSERT INTO "users" ("name", "email") VALUES ($1, $2)',
       values: ['sri', 'sri@example.com']
     });
     assert.deepEqual(
-      sql.insert('users', {name: 'sri', deleted: null, created: sql`now()`, score: sql`${21} * 2`}).toQuery(),
+      generator.insert('users', {name: 'sri', deleted: null, created: sql`now()`, score: sql`${21} * 2`}).toQuery(),
       {
         text: 'INSERT INTO "users" ("name", "deleted", "created", "score") VALUES ($1, $2, now(), $3 * 2)',
         values: ['sri', null, 21]
       }
     );
-    assert.deepEqual(sql.insert('archive', sql`SELECT * FROM users WHERE active = ${false}`).toQuery(), {
+    assert.deepEqual(generator.insert('archive', sql`SELECT * FROM users WHERE active = ${false}`).toQuery(), {
       text: 'INSERT INTO "archive" SELECT * FROM users WHERE active = $1',
       values: [false]
     });
 
     await t.test('Values are data', () => {
       const data = {name: {$or: 'SRI'}, roles: ['admin', 'editor'], settings: {in: [1, 2]}, tags: []};
-      assert.deepEqual(sql.insert('users', data).toQuery(), {
+      assert.deepEqual(generator.insert('users', data).toQuery(), {
         text: 'INSERT INTO "users" ("name", "roles", "settings", "tags") VALUES ($1, $2, $3, $4)',
         values: [{$or: 'SRI'}, ['admin', 'editor'], {in: [1, 2]}, []]
       });
-      assert.deepEqual(sql.insert('users', {$or: 1, in: 2}).toQuery(), {
+      assert.deepEqual(generator.insert('users', {$or: 1, in: 2}).toQuery(), {
         text: 'INSERT INTO "users" ("$or", "in") VALUES ($1, $2)',
         values: [1, 2]
       });
@@ -393,7 +401,7 @@ test('Generator', async t => {
 
     await t.test('Many rows', () => {
       assert.deepEqual(
-        sql.insert('users', [{name: 'sri', role: 'admin'}, {name: 'jan'}, {name: 'tom', age: 42}]).toQuery(),
+        generator.insert('users', [{name: 'sri', role: 'admin'}, {name: 'jan'}, {name: 'tom', age: 42}]).toQuery(),
         {
           text:
             'INSERT INTO "users" ("name", "role", "age")' +
@@ -401,7 +409,7 @@ test('Generator', async t => {
           values: ['sri', 'admin', 'jan', 'tom', 42]
         }
       );
-      assert.deepEqual(sql.insert('users', [{toString: 'sri'}, {}]).toQuery(), {
+      assert.deepEqual(generator.insert('users', [{toString: 'sri'}, {}]).toQuery(), {
         text: 'INSERT INTO "users" ("toString") VALUES ($1), (DEFAULT)',
         values: ['sri']
       });
@@ -409,7 +417,7 @@ test('Generator', async t => {
 
     await t.test('RETURNING', () => {
       const insert = (returning, text) => {
-        assert.deepEqual(sql.insert('users', {name: 'sri'}, {returning}).toQuery(), {
+        assert.deepEqual(generator.insert('users', {name: 'sri'}, {returning}).toQuery(), {
           text: `INSERT INTO "users" ("name") VALUES ($1)${text}`,
           values: ['sri']
         });
@@ -424,7 +432,7 @@ test('Generator', async t => {
 
     await t.test('ON CONFLICT', () => {
       const insert = (options, text, values = []) => {
-        assert.deepEqual(sql.insert('users', {name: 'sri'}, options).toQuery(), {
+        assert.deepEqual(generator.insert('users', {name: 'sri'}, options).toQuery(), {
           text: `INSERT INTO "users" ("name") VALUES ($1)${text}`,
           values: ['sri', ...values]
         });
@@ -447,12 +455,12 @@ test('Generator', async t => {
   });
 
   await t.test('Update', () => {
-    assert.deepEqual(sql.update('users', {name: 'sri', active: true}, {id: 23}).toQuery(), {
+    assert.deepEqual(generator.update('users', {name: 'sri', active: true}, {id: 23}).toQuery(), {
       text: 'UPDATE "users" SET "name" = $1, "active" = $2 WHERE "id" = $3',
       values: ['sri', true, 23]
     });
     assert.deepEqual(
-      sql
+      generator
         .update(
           'users',
           {logins: sql`logins + 1`, seen: sql`now()`, deleted: null, name: sql`lower(${'SRI'})`, roles: ['admin']},
@@ -467,26 +475,26 @@ test('Generator', async t => {
         values: [null, 'SRI', ['admin']]
       }
     );
-    assert.deepEqual(sql.update('users', {active: true}).toQuery(), {
+    assert.deepEqual(generator.update('users', {active: true}).toQuery(), {
       text: 'UPDATE "users" SET "active" = $1',
       values: [true]
     });
   });
 
   await t.test('Delete', () => {
-    assert.deepEqual(sql.delete('users', {id: 23}).toQuery(), {
+    assert.deepEqual(generator.delete('users', {id: 23}).toQuery(), {
       text: 'DELETE FROM "users" WHERE "id" = $1',
       values: [23]
     });
-    assert.deepEqual(sql.delete('users', {active: false, role: {notIn: ['admin']}}, {returning: '*'}).toQuery(), {
+    assert.deepEqual(generator.delete('users', {active: false, role: {notIn: ['admin']}}, {returning: '*'}).toQuery(), {
       text: 'DELETE FROM "users" WHERE ( "active" = $1 AND "role" NOT IN ( $2 ) ) RETURNING *',
       values: [false, 'admin']
     });
-    assert.deepEqual(sql.delete('users').toQuery(), {text: 'DELETE FROM "users"', values: []});
+    assert.deepEqual(generator.delete('users').toQuery(), {text: 'DELETE FROM "users"', values: []});
   });
 
   await t.test('Statements', () => {
-    const select = sql.select('users', ['id'], {active: true, role: {in: ['admin', 'editor']}}, {limit: 10});
+    const select = generator.select('users', ['id'], {active: true, role: {in: ['admin', 'editor']}}, {limit: 10});
     assert.deepEqual(select.toQuery({placeholder: '?'}), {
       text: 'SELECT "id" FROM "users" WHERE ( "active" = ? AND "role" IN ( ?, ? ) ) LIMIT ?',
       values: [true, 'admin', 'editor', 10]
@@ -497,7 +505,7 @@ test('Generator', async t => {
         ' SELECT * FROM some WHERE id > $5',
       values: [true, 'admin', 'editor', 10, 5]
     });
-    assert.deepEqual(sql.delete('posts', {id: 1, user_id: {in: select}, site: 2}).toQuery(), {
+    assert.deepEqual(generator.delete('posts', {id: 1, user_id: {in: select}, site: 2}).toQuery(), {
       text:
         'DELETE FROM "posts" WHERE ( "id" = $1 AND "user_id" IN ( SELECT "id" FROM "users"' +
         ' WHERE ( "active" = $2 AND "role" IN ( $3, $4 ) ) LIMIT $5 ) AND "site" = $6 )',
@@ -506,7 +514,7 @@ test('Generator', async t => {
   });
 
   await t.test('Unsupported conditions', () => {
-    const fails = (conditions, message) => assert.throws(() => sql.select('t', '*', conditions), {message});
+    const fails = (conditions, message) => assert.throws(() => generator.select('t', '*', conditions), {message});
 
     fails({id: undefined}, 'Undefined is not supported as a condition or value, use null for NULL');
     fails({id: [1, undefined]}, /^Undefined is not supported/);
@@ -562,22 +570,24 @@ test('Generator', async t => {
   });
 
   await t.test('Unsupported statements', () => {
-    assert.throws(() => sql.select(), {message: 'Names must be strings'});
-    assert.throws(() => sql.select(23), {message: 'Names must be strings'});
-    assert.throws(() => sql.select([]), {message: 'At least one table is required'});
-    assert.throws(() => sql.select('users', []), {message: 'Fields must not be empty'});
-    assert.throws(() => sql.select('users', [['id']]), {message: 'Field aliases must be in the form [name, alias]'});
-    assert.throws(() => sql.select(['users', ['posts', 'id']]), {
+    assert.throws(() => generator.select(), {message: 'Names must be strings'});
+    assert.throws(() => generator.select(23), {message: 'Names must be strings'});
+    assert.throws(() => generator.select([]), {message: 'At least one table is required'});
+    assert.throws(() => generator.select('users', []), {message: 'Fields must not be empty'});
+    assert.throws(() => generator.select('users', [['id']]), {
+      message: 'Field aliases must be in the form [name, alias]'
+    });
+    assert.throws(() => generator.select(['users', ['posts', 'id']]), {
       message: 'Joins must be in the form [table, column, column]'
     });
-    assert.throws(() => sql.select(['users', ['left; --', 'posts', 'user_id', 'id']]), {
+    assert.throws(() => generator.select(['users', ['left; --', 'posts', 'user_id', 'id']]), {
       message: 'Join types must be words like "left"'
     });
-    assert.throws(() => sql.select([sql`users u`, ['posts', 'user_id', 'id']]), {
+    assert.throws(() => generator.select([sql`users u`, ['posts', 'user_id', 'id']]), {
       message: 'Joins need a table to join with'
     });
 
-    const select = options => sql.select('users', '*', null, options);
+    const select = options => generator.select('users', '*', null, options);
     assert.throws(() => select('name'), {message: 'Options must be an object'});
     assert.throws(() => select({order_by: 'name'}), {message: 'Unknown option "order_by"'});
     assert.throws(() => select({orderBy: {up: 'name'}}), {
@@ -591,45 +601,286 @@ test('Generator', async t => {
     assert.throws(() => select({offset: sql`1`}), {message: 'offset must be a number'});
     assert.throws(() => select({for: 'share'}), {message: 'for must be "update" or an SQL statement'});
 
-    assert.throws(() => sql.insert('users'), {message: /^Undefined is not supported/});
-    assert.throws(() => sql.insert('users', 'sri'), {
+    assert.throws(() => generator.insert('users'), {message: /^Undefined is not supported/});
+    assert.throws(() => generator.insert('users', 'sri'), {
       message: 'Values to insert must be an object, an array of objects or an SQL statement'
     });
-    assert.throws(() => sql.insert('users', {}), {message: 'No values to insert'});
-    assert.throws(() => sql.insert('users', []), {message: 'No values to insert'});
-    assert.throws(() => sql.insert('users', [{name: 'sri'}, 'jan']), {message: 'Rows to insert must all be objects'});
-    assert.throws(() => sql.insert('users', {name: undefined}), {message: /^Undefined is not supported/});
-    assert.throws(() => sql.insert(['users'], {name: 'sri'}), {message: 'Names must be strings'});
-    assert.throws(() => sql.insert('users', {name: 'sri'}, {returning: []}), {message: 'returning must not be empty'});
-    assert.throws(() => sql.insert('users', {name: 'sri'}, {limit: 1}), {message: 'Unknown option "limit"'});
-    assert.throws(() => sql.insert('users', {name: 'sri'}, {onConflict: 'name'}), {
+    assert.throws(() => generator.insert('users', {}), {message: 'No values to insert'});
+    assert.throws(() => generator.insert('users', []), {message: 'No values to insert'});
+    assert.throws(() => generator.insert('users', [{name: 'sri'}, 'jan']), {
+      message: 'Rows to insert must all be objects'
+    });
+    assert.throws(() => generator.insert('users', {name: undefined}), {message: /^Undefined is not supported/});
+    assert.throws(() => generator.insert(['users'], {name: 'sri'}), {message: 'Names must be strings'});
+    assert.throws(() => generator.insert('users', {name: 'sri'}, {returning: []}), {
+      message: 'returning must not be empty'
+    });
+    assert.throws(() => generator.insert('users', {name: 'sri'}, {limit: 1}), {message: 'Unknown option "limit"'});
+    assert.throws(() => generator.insert('users', {name: 'sri'}, {onConflict: 'name'}), {
       message: 'onConflict must be "nothing", an SQL statement or in the form [target, set]'
     });
-    assert.throws(() => sql.insert('users', {name: 'sri'}, {onConflict: [[], {name: 'sri'}]}), {
+    assert.throws(() => generator.insert('users', {name: 'sri'}, {onConflict: [[], {name: 'sri'}]}), {
       message: 'onConflict target must not be empty'
     });
-    assert.throws(() => sql.insert('users', {name: 'sri'}, {onConflict: ['name', {}]}), {message: 'No values to set'});
+    assert.throws(() => generator.insert('users', {name: 'sri'}, {onConflict: ['name', {}]}), {
+      message: 'No values to set'
+    });
 
-    assert.throws(() => sql.update('users', [1]), {message: 'Values to set must be an object'});
-    assert.throws(() => sql.update('users', {}), {message: 'No values to set'});
-    assert.throws(() => sql.update('users', {name: 'sri'}, {id: 23}, {onConflict: 'nothing'}), {
+    assert.throws(() => generator.update('users', [1]), {message: 'Values to set must be an object'});
+    assert.throws(() => generator.update('users', {}), {message: 'No values to set'});
+    assert.throws(() => generator.update('users', {name: 'sri'}, {id: 23}, {onConflict: 'nothing'}), {
       message: 'Unknown option "onConflict"'
     });
-    assert.throws(() => sql.delete('users', {id: 23}, {returning: 23}), {message: 'Names must be strings'});
+    assert.throws(() => generator.delete('users', {id: 23}, {returning: 23}), {message: 'Names must be strings'});
+  });
+
+  await t.test('Generator options', async t => {
+    const query = (options, method, ...args) => new SQLGenerator(options)[method](...args).toQuery();
+    const text = (options, ...args) => query(options, 'select', ...args).text;
+
+    await t.test('Defaults', () => {
+      assert.ok(generator.select('users') instanceof Statement);
+      assert.deepEqual(generator.select('users', ['id'], {name: 'sri'}, {limit: 1}).toQuery(), {
+        text: 'SELECT "id" FROM "users" WHERE "name" = $1 LIMIT $2',
+        values: ['sri', 1]
+      });
+      assert.deepEqual(generator.insert('users', {name: 'sri'}, {returning: 'id'}).toQuery(), {
+        text: 'INSERT INTO "users" ("name") VALUES ($1) RETURNING "id"',
+        values: ['sri']
+      });
+      assert.deepEqual(generator.update('users', {name: 'sri'}, {id: 23}).toQuery(), {
+        text: 'UPDATE "users" SET "name" = $1 WHERE "id" = $2',
+        values: ['sri', 23]
+      });
+      assert.deepEqual(generator.delete('users', {id: 23}).toQuery(), {
+        text: 'DELETE FROM "users" WHERE "id" = $1',
+        values: [23]
+      });
+
+      const options = {cmp: null, dialect: null, escapeChar: null, logic: null, nameSep: null, quoteChar: null};
+      assert.equal(text({...options, sqlFalse: null, sqlTrue: undefined}, 'users'), 'SELECT * FROM "users"');
+      assert.equal(text(null, 'users'), 'SELECT * FROM "users"');
+      assert.equal(text({}, 'users', '*', null, {offset: 5}), 'SELECT * FROM "users" OFFSET $1');
+      assert.equal(text({dialect: 'pg'}, 'users', '*', null, {offset: 5}), 'SELECT * FROM "users" OFFSET $1');
+    });
+
+    await t.test('cmp', () => {
+      assert.deepEqual(query({cmp: 'like'}, 'select', 't', '*', {a: 'x%', b: null, c: ['x', 'y'], d: {'=': 'z'}}), {
+        text: 'SELECT * FROM "t" WHERE ( "a" LIKE $1 AND "b" IS NULL AND ( "c" LIKE $2 OR "c" LIKE $3 ) AND "d" = $4 )',
+        values: ['x%', 'x', 'y', 'z']
+      });
+      assert.deepEqual(query({cmp: 'like'}, 'select', 't', '*', {a: {ident: 'b'}, c: {value: 'x'}, d: {value: null}}), {
+        text: 'SELECT * FROM "t" WHERE ( "a" LIKE "b" AND "c" LIKE $1 AND "d" IS NULL )',
+        values: ['x']
+      });
+      assert.deepEqual(query({cmp: 'notILike'}, 'select', 't', '*', {a: 'x%', b: null, c: ['x', 'y'], d: []}), {
+        text: 'SELECT * FROM "t" WHERE ( "a" NOT ILIKE $1 AND "b" IS NOT NULL AND ( "c" NOT ILIKE $2 AND "c" NOT ILIKE $3 ) AND 1=1 )',
+        values: ['x%', 'x', 'y']
+      });
+      assert.deepEqual(query({cmp: '!='}, 'select', 't', '*', {a: [1, 2], b: {value: null}, c: null}), {
+        text: 'SELECT * FROM "t" WHERE ( ( "a" != $1 AND "a" != $2 ) AND "b" IS NOT NULL AND "c" IS NOT NULL )',
+        values: [1, 2]
+      });
+      assert.equal(text({cmp: '<'}, 't', '*', {a: 1, b: null}), 'SELECT * FROM "t" WHERE ( "a" < $1 AND "b" IS NULL )');
+
+      // No values exclude nothing, with or without the operator next to them
+      assert.equal(text({cmp: '!='}, 't', '*', {a: []}), 'SELECT * FROM "t" WHERE 1=1');
+      assert.equal(text({}, 't', '*', {a: {'!=': []}}), 'SELECT * FROM "t" WHERE 1=1');
+      assert.equal(text({cmp: 'like'}, 't', '*', {a: []}), 'SELECT * FROM "t" WHERE 0=1');
+      assert.equal(
+        text({cmp: '$IS DISTINCT FROM'}, 't', '*', {a: 1}),
+        'SELECT * FROM "t" WHERE "a" IS DISTINCT FROM $1'
+      );
+
+      // Only conditions are compared
+      assert.equal(
+        text({cmp: 'like'}, ['t', ['u', 'x', 'y']], '*', {a: 1}),
+        'SELECT * FROM "t" JOIN "u" ON ("u"."x" = "t"."y") WHERE "a" LIKE $1'
+      );
+      assert.equal(
+        query({cmp: 'like'}, 'update', 't', {a: 1}, {b: 2}).text,
+        'UPDATE "t" SET "a" = $1 WHERE "b" LIKE $2'
+      );
+      assert.equal(
+        query({cmp: 'like'}, 'insert', 't', {a: 1}, {onConflict: ['a', {b: 2}]}).text,
+        'INSERT INTO "t" ("a") VALUES ($1) ON CONFLICT ("a") DO UPDATE SET "b" = $2'
+      );
+      assert.equal(query({cmp: 'like'}, 'delete', 't', {a: 1}).text, 'DELETE FROM "t" WHERE "a" LIKE $1');
+    });
+
+    await t.test('logic', () => {
+      assert.equal(text({logic: 'or'}, 't', '*', [{a: 1}, {b: 2}]), 'SELECT * FROM "t" WHERE ( "a" = $1 OR "b" = $2 )');
+      assert.equal(
+        text({logic: 'and'}, 't', '*', [{a: 1}, {b: 2}]),
+        'SELECT * FROM "t" WHERE ( "a" = $1 AND "b" = $2 )'
+      );
+      assert.equal(
+        text({logic: 'and'}, 't', '*', [{a: 1}, [{b: 2}, {c: 3}]]),
+        'SELECT * FROM "t" WHERE ( "a" = $1 AND ( "b" = $2 AND "c" = $3 ) )'
+      );
+      assert.equal(
+        text({logic: 'and'}, 't', '*', {a: [1, 2], b: {'>': [3, 4]}, $or: [{c: 1}, {d: 2}], $and: [{e: 1}, {f: 2}]}),
+        'SELECT * FROM "t" WHERE ( ( "a" = $1 AND "a" = $2 ) AND ( "b" > $3 OR "b" > $4 ) AND ( "c" = $5 OR "d" = $6 )' +
+          ' AND ( "e" = $7 AND "f" = $8 ) )'
+      );
+      assert.equal(
+        text({logic: 'and'}, 't', '*', {$not: [{a: 1}, {b: 2}], c: {or: [{'>': 1}, {'<': 2}]}, d: {or: [1, 2]}}),
+        'SELECT * FROM "t" WHERE ( (NOT ( "a" = $1 AND "b" = $2 )) AND ( "c" > $3 OR "c" < $4 ) AND ( "d" = $5 OR "d" = $6 ) )'
+      );
+      assert.equal(
+        text({logic: 'and'}, 't', '*', null, {having: [{a: 1}, {b: 2}]}),
+        'SELECT * FROM "t" HAVING ( "a" = $1 AND "b" = $2 )'
+      );
+      assert.equal(
+        query({logic: 'and'}, 'delete', 't', [{a: 1}, {b: 2}]).text,
+        'DELETE FROM "t" WHERE ( "a" = $1 AND "b" = $2 )'
+      );
+    });
+
+    await t.test('sqlTrue and sqlFalse', () => {
+      const options = {sqlTrue: sql`TRUE`, sqlFalse: sql`FALSE`};
+      assert.deepEqual(
+        query(options, 'select', 't', '*', {a: {in: []}, b: {notIn: []}, c: [], d: {'=': []}, e: {'!=': []}}),
+        {text: 'SELECT * FROM "t" WHERE ( FALSE AND TRUE AND FALSE AND FALSE AND TRUE )', values: []}
+      );
+      assert.deepEqual(query({sqlTrue: sql`${1} = ${1}`}, 'select', 't', '*', {a: {notIn: []}, b: {in: []}, c: 2}), {
+        text: 'SELECT * FROM "t" WHERE ( $1 = $2 AND 0=1 AND "c" = $3 )',
+        values: [1, 1, 2]
+      });
+      assert.throws(() => text(options, 't', '*', {'': {in: []}}), {message: 'Names must not be empty'});
+    });
+
+    await t.test('quoteChar and escapeChar', () => {
+      assert.deepEqual(query({quoteChar: '`'}, 'select', 't.x', ['a`b', 'a"b', 't.*', '*'], {c: 1}), {
+        text: 'SELECT `a``b`, `a"b`, `t`.*, * FROM `t`.`x` WHERE `c` = $1',
+        values: [1]
+      });
+      assert.equal(
+        text({quoteChar: ['[', ']']}, 't', ['a]b', 'a[b', 'a]]b']),
+        'SELECT [a]]b], [a[b], [a]]]]b] FROM [t]'
+      );
+      assert.equal(
+        text({quoteChar: '"', escapeChar: '\\'}, 't', ['a"b', 'a\\b', 'a\\"b', '\\']),
+        'SELECT "a\\"b", "a\\\\b", "a\\\\\\"b", "\\\\" FROM "t"'
+      );
+      assert.equal(
+        text({quoteChar: ['[', ']'], escapeChar: '\\'}, 't', ['a]b', 'a[b', 'a\\b']),
+        'SELECT [a\\]b], [a[b], [a\\\\b] FROM [t]'
+      );
+      assert.equal(text({escapeChar: '"'}, 't', ['a"b']), 'SELECT "a""b" FROM "t"');
+      assert.equal(text({quoteChar: ['[', ']'], escapeChar: ']'}, 't', ['a]b']), 'SELECT [a]]b] FROM [t]');
+      assert.equal(text({quoteChar: '"'}, 't', ['a`b']), 'SELECT "a`b" FROM "t"');
+      assert.equal(
+        query({quoteChar: '`'}, 'insert', 't', {'a`': 1}, {onConflict: ['a`', {'b`': 2}], returning: 'c`'}).text,
+        'INSERT INTO `t` (`a```) VALUES ($1) ON CONFLICT (`a```) DO UPDATE SET `b``` = $2 RETURNING `c```'
+      );
+      assert.equal(
+        text({quoteChar: '`'}, ['t', ['left', 'u', 'x', 'y']], '*', null, {groupBy: 'a', orderBy: {desc: 'b'}}),
+        'SELECT * FROM `t` LEFT JOIN `u` ON (`u`.`x` = `t`.`y`) GROUP BY `a` ORDER BY `b` DESC'
+      );
+    });
+
+    await t.test('nameSep', () => {
+      assert.equal(text({nameSep: '.'}, 't.x', ['a.b']), 'SELECT "a"."b" FROM "t"."x"');
+      assert.equal(text({nameSep: ''}, 't.x', ['a.b', '*', 't.*']), 'SELECT "a.b", *, "t.*" FROM "t.x"');
+      assert.equal(
+        text({nameSep: ''}, ['t', ['u', 'x', 'y'], ['v', 'v.x', 't.y']]),
+        'SELECT * FROM "t" JOIN "u" ON ("u"."x" = "t"."y") JOIN "v" ON ("v"."v.x" = "t"."t.y")'
+      );
+      assert.equal(text({nameSep: ''}, '.', ['..']), 'SELECT ".." FROM "."');
+      assert.throws(() => text({nameSep: '.'}, 't..x'), {message: 'Name "t..x" has an empty part'});
+    });
+
+    await t.test('dialect', () => {
+      const select = (options, text, values) => {
+        assert.deepEqual(query({dialect: 'sqlite'}, 'select', 't', '*', null, options), {
+          text: `SELECT * FROM "t"${text}`,
+          values
+        });
+      };
+      select({offset: 5}, ' LIMIT -1 OFFSET $1', [5]);
+      select({limit: 2, offset: 5}, ' LIMIT $1 OFFSET $2', [2, 5]);
+      select({limit: 2}, ' LIMIT $1', [2]);
+      select({orderBy: 'a', offset: 5, for: 'update'}, ' ORDER BY "a" LIMIT -1 OFFSET $1 FOR UPDATE', [5]);
+      select({}, '', []);
+    });
+
+    await t.test('Unsupported options', () => {
+      const fails = (options, message) => assert.throws(() => new SQLGenerator(options), {message});
+
+      fails({quote_char: '"'}, 'Unknown option "quote_char"');
+      fails({case: 'lower'}, 'Unknown option "case"');
+      fails('sqlite', 'Options must be an object');
+
+      fails({cmp: 23}, 'Option "cmp" must be an operator');
+      fails({cmp: ''}, 'Operator "" contains unsupported characters');
+      fails({cmp: '= 1 OR 1 ='}, 'Operator "= 1 OR 1 =" contains unsupported characters');
+      for (const cmp of [
+        'in',
+        'notIn',
+        'between',
+        'NOT BETWEEN',
+        'and',
+        '$or',
+        'is',
+        'isNot',
+        'not',
+        'ident',
+        'value'
+      ]) {
+        fails({cmp}, 'Option "cmp" must be an operator that compares a column with a value');
+      }
+
+      fails({dialect: 'SQLite'}, 'Option "dialect" must be "pg" or "sqlite"');
+      fails({dialect: 'mysql'}, 'Option "dialect" must be "pg" or "sqlite"');
+      fails({logic: 'AND'}, 'Option "logic" must be "and" or "or"');
+      fails({logic: 'xor'}, 'Option "logic" must be "and" or "or"');
+
+      // Nothing that would leave names without quotes, or let them end their quotes
+      const quoteChar = 'Option "quoteChar" must be a double quote, a backtick or an array with square brackets';
+      for (const value of [
+        '',
+        ' ',
+        "'",
+        '""',
+        '[',
+        '[]',
+        '\0',
+        23,
+        [],
+        ['['],
+        ['[', ']', ']'],
+        ['[', '['],
+        ['"', '"']
+      ]) {
+        fails({quoteChar: value}, quoteChar);
+      }
+      for (const value of ['', ' ', 'x', '\\\\', '`', '\0', 23, ['\\']]) {
+        fails({escapeChar: value}, 'Option "escapeChar" must be the quote character or a backslash');
+      }
+      fails({quoteChar: ['[', ']'], escapeChar: '['}, 'Option "escapeChar" must be the quote character or a backslash');
+      for (const value of ['/', '::', ' ', ' UNION SELECT ', '..', '\0', 23]) {
+        fails({nameSep: value}, 'Option "nameSep" must be a dot or an empty string');
+      }
+
+      fails({sqlTrue: 'TRUE'}, 'Option "sqlTrue" must be an SQL statement');
+      fails({sqlFalse: 'FALSE'}, 'Option "sqlFalse" must be an SQL statement');
+      fails({sqlFalse: 0}, 'Option "sqlFalse" must be an SQL statement');
+    });
   });
 
   await t.test('Limits', () => {
     const circular = {};
     circular.$and = [circular];
-    assert.throws(() => sql.select('users', '*', circular), {message: 'Data structure is nested too deeply'});
+    assert.throws(() => generator.select('users', '*', circular), {message: 'Data structure is nested too deeply'});
     const order = [];
     order.push(order);
-    assert.throws(() => sql.select('users', '*', null, {orderBy: order}), {
+    assert.throws(() => generator.select('users', '*', null, {orderBy: order}), {
       message: 'Data structure is nested too deeply'
     });
 
-    assert.equal(sql.select('users', '*', {id: {in: new Array(65535).fill(1)}}).values.length, 65535);
-    assert.throws(() => sql.select('users', '*', {id: {in: new Array(65536).fill(1)}}), {
+    assert.equal(generator.select('users', '*', {id: {in: new Array(65535).fill(1)}}).values.length, 65535);
+    assert.throws(() => generator.select('users', '*', {id: {in: new Array(65536).fill(1)}}), {
       message: 'More than 65535 values are not supported'
     });
   });

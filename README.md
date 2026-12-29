@@ -62,12 +62,16 @@ const {text, values} = sql`SELECT * FROM users WHERE name = ${'root'}`.toQuery({
 
 ## Generating Statements
 
-Common statements can also be generated from data structures, with `sql.select`, `sql.insert`, `sql.update` and
-`sql.delete`. They return the same kind of statement the tagged template literal does.
+Common statements can also be generated from data structures, with the `select`, `insert`, `update` and `delete`
+methods of a generator. They return the same kind of statement the tagged template literal does.
 
 ```js
+import {sql, SQLGenerator} from '@mojojs/sql';
+
+const generator = new SQLGenerator();
+
 // {text: 'SELECT * FROM "users" WHERE "name" = $1', values: ['sebastian']}
-const {text, values} = sql.select('users', '*', {name: 'sebastian'}).toQuery();
+const {text, values} = generator.select('users', '*', {name: 'sebastian'}).toQuery();
 ```
 
 Objects are conditions, arrays are alternatives, and for anything but equality there are operators.
@@ -76,20 +80,21 @@ Objects are conditions, arrays are alternatives, and for anything but equality t
 // SELECT "id", "name" FROM "users" WHERE ( "active" = $1 AND "role" IN ( $2, $3 ) AND "age" >= $4 ) ORDER BY "name"
 //   DESC LIMIT $5
 // [true, 'admin', 'editor', 18, 10]
-sql.select('users', ['id', 'name'], {active: true, role: {in: ['admin', 'editor']}, age: {'>=': 18}},
+generator.select('users', ['id', 'name'], {active: true, role: {in: ['admin', 'editor']}, age: {'>=': 18}},
   {orderBy: {desc: 'name'}, limit: 10});
 
 // INSERT INTO "users" ("name", "email") VALUES ($1, $2) ON CONFLICT ("email") DO UPDATE SET "name" = $3 RETURNING "id"
 // ['sri', 'sri@example.com', 'sri']
-sql.insert('users', {name: 'sri', email: 'sri@example.com'}, {onConflict: ['email', {name: 'sri'}], returning: 'id'});
+generator.insert('users', {name: 'sri', email: 'sri@example.com'},
+  {onConflict: ['email', {name: 'sri'}], returning: 'id'});
 
 // UPDATE "users" SET "name" = $1 WHERE "id" = $2
 // ['sri', 23]
-sql.update('users', {name: 'sri'}, {id: 23});
+generator.update('users', {name: 'sri'}, {id: 23});
 
 // DELETE FROM "users" WHERE "id" = $1
 // [23]
-sql.delete('users', {id: 23});
+generator.delete('users', {id: 23});
 ```
 
 Strings are names or values, and never SQL. Names are quoted, and values become placeholders. Whatever does not fit
@@ -98,11 +103,22 @@ into a data structure is a statement of its own, and those can be used in place 
 ```js
 // UPDATE "users" SET "logins" = logins + 1, "name" = lower($1) WHERE ( "seen" < now() - interval '1 day' )
 // ['SRI']
-sql.update('users', {logins: sql`logins + 1`, name: sql`lower(${'SRI'})`}, {seen: sql`< now() - interval '1 day'`});
+generator.update('users', {logins: sql`logins + 1`, name: sql`lower(${'SRI'})`},
+  {seen: sql`< now() - interval '1 day'`});
 
 // SELECT count(*) FROM "users" WHERE "id" IN ( SELECT "user_id" FROM "posts" WHERE "published" = $1 )
 // [true]
-sql.select('users', sql`count(*)`, {id: {in: sql.select('posts', ['user_id'], {published: true})}});
+generator.select('users', sql`count(*)`, {id: {in: generator.select('posts', ['user_id'], {published: true})}});
+```
+
+For other databases, and other preferences, a generator takes options.
+
+```js
+const sqlite = new SQLGenerator({dialect: 'sqlite', quoteChar: '`'});
+
+// SELECT `id` FROM `users` WHERE `name` = $1 LIMIT -1 OFFSET $2
+// ['sri', 20]
+sqlite.select('users', ['id'], {name: 'sri'}, {offset: 20});
 ```
 
 The [tutorial](https://github.com/mojolicious/sql.js/blob/main/docs/Tutorial.md) shows everything that can be generated.
