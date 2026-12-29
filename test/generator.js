@@ -153,7 +153,7 @@ test('Generator', async t => {
       );
       where({name: {like: ['sri%', 'jan%']}}, ' WHERE ( "name" LIKE $1 OR "name" LIKE $2 )', ['sri%', 'jan%']);
       where({name: {like: ['sri%']}}, ' WHERE "name" LIKE $1', ['sri%']);
-      where({a: {'>': []}, b: {like: []}, c: {'=': []}}, ' WHERE ( 0=1 AND 0=1 AND 0=1 )');
+      where({a: {rlike: []}, b: {like: []}, c: {'=': []}}, ' WHERE ( 0=1 AND 0=1 AND 0=1 )');
       where(
         {a: {'->>': 'b', '?|': 'c', '<->': 'd', '||': 'e'}},
         ' WHERE ( "a" ->> $1 AND "a" ?| $2 AND "a" <-> $3 AND "a" || $4 )',
@@ -177,7 +177,16 @@ test('Generator', async t => {
         [1, 2]
       );
       where({name: {'!~*': ['^sri', '^jan']}}, ' WHERE ( "name" !~* $1 AND "name" !~* $2 )', ['^sri', '^jan']);
-      where({a: {'!=': []}, b: {'<>': []}, c: {notLike: []}, d: {'!~': []}}, ' WHERE ( 1=1 AND 1=1 AND 1=1 AND 1=1 )');
+      where(
+        {a: {'!=': []}, b: {'<>': []}, c: {notLike: []}, d: {isNotRlike: []}},
+        ' WHERE ( 1=1 AND 1=1 AND 1=1 AND 1=1 )'
+      );
+      where({a: {isNotLike: ['x%', 'y%']}}, ' WHERE ( "a" IS NOT LIKE $1 AND "a" IS NOT LIKE $2 )', ['x%', 'y%']);
+      where(
+        {a: {isNotDistinctFrom: [1, 2]}},
+        ' WHERE ( "a" IS NOT DISTINCT FROM $1 OR "a" IS NOT DISTINCT FROM $2 )',
+        [1, 2]
+      );
       where(
         {name: {and: [{notLike: 'sri%'}, {notLike: 'jan%'}]}},
         ' WHERE ( "name" NOT LIKE $1 AND "name" NOT LIKE $2 )',
@@ -198,6 +207,16 @@ test('Generator', async t => {
       where({deleted: {'<>': null}, banned: {not: null}}, ' WHERE ( "deleted" IS NOT NULL AND "banned" IS NOT NULL )');
       where({name: {like: null}, email: {notLike: null}}, ' WHERE ( "name" IS NULL AND "email" IS NOT NULL )');
       where({a: {'=': []}, b: {'!=': []}}, ' WHERE ( 0=1 AND 1=1 )');
+
+      // And the other spellings of "like" there are
+      where(
+        {a: {rlike: null}, b: {isLike: null}, c: {isRlike: null}},
+        ' WHERE ( "a" IS NULL AND "b" IS NULL AND "c" IS NULL )'
+      );
+      where(
+        {a: {notRlike: null}, b: {isNotLike: null}, c: {'IS NOT RLIKE': null}},
+        ' WHERE ( "a" IS NOT NULL AND "b" IS NOT NULL AND "c" IS NOT NULL )'
+      );
     });
 
     await t.test('IN', () => {
@@ -208,6 +227,11 @@ test('Generator', async t => {
       );
       where({role: {in: []}}, ' WHERE 0=1');
       where({role: {notIn: []}}, ' WHERE 1=1');
+      where({role: {in: 'admin'}, id: {notIn: 23}}, ' WHERE ( "role" IN ( $1 ) AND "id" NOT IN ( $2 ) )', [
+        'admin',
+        23
+      ]);
+      where({id: {in: {$ident: 'owner'}}}, ' WHERE "id" IN ( "owner" )');
       where({id: {in: sql`SELECT user_id FROM admins`}}, ' WHERE "id" IN ( SELECT user_id FROM admins )');
       where(
         {id: {in: sql`SELECT user_id FROM posts WHERE score > ${100}`}},
@@ -221,6 +245,46 @@ test('Generator', async t => {
       );
     });
 
+    await t.test('IN with SQL in parentheses', () => {
+      const list = (statement, text, values = []) => where({id: {in: statement}}, ` WHERE "id" IN ( ${text} )`, values);
+
+      // The list has parentheses already, so those of the SQL are removed
+      list(sql`(SELECT user_id FROM admins)`, 'SELECT user_id FROM admins');
+      list(sql`((SELECT id FROM t WHERE x = ${5}))`, 'SELECT id FROM t WHERE x = $1', [5]);
+      list(sql` ( 1, (2 + 3) ) `, ' 1, (2 + 3) ');
+      list(sql`\t( ( ${1} )\n)`, ' $1 ', [1]);
+      list(sql`((((((((((1))))))))))`, '1');
+      where({id: {notIn: sql`(SELECT ${1})`}}, ' WHERE "id" NOT IN ( SELECT $1 )', [1]);
+
+      // But only if they belong together
+      list(sql`(a) + (b)`, '(a) + (b)');
+      list(sql`((a) + (b))`, '(a) + (b)');
+      list(sql`(((1) + (2)))`, '(1) + (2)');
+      list(sql`(1) x`, '(1) x');
+      list(sql`x (1)`, 'x (1)');
+      list(sql`(a)(b)`, '(a)(b)');
+      list(sql`(( (1), (2) ) + 3)`, '( (1), (2) ) + 3');
+      list(sql`(a))`, '(a))');
+      list(sql`((a)`, '(a');
+      list(sql`( )`, ' ');
+
+      // A backslash hides a parenthesis
+      list(new Statement(['(a \\) b)'], []), 'a \\) b');
+      list(new Statement(['((a \\) b))'], []), 'a \\) b');
+      list(new Statement(['(a) \\) (b)'], []), '(a) \\) (b)');
+      list(new Statement(['(\\)'], []), '\\');
+
+      // Other operators take SQL as it is
+      where({id: {'=': sql`(SELECT 1)`}}, ' WHERE "id" = ( (SELECT 1) )');
+      assert.throws(() => generator.select('t', '*', {id: {in: sql`()`}}), {
+        message: 'SQL statements must not be empty'
+      });
+      assert.throws(() => generator.select('t', '*', {id: {in: sql` (\n() ) `}}), {
+        message: 'SQL statements must not be empty'
+      });
+      list(sql`( ( ) )`, ' ');
+    });
+
     await t.test('BETWEEN', () => {
       where(
         {age: {between: [18, 65]}, score: {notBetween: [0, 10]}},
@@ -232,6 +296,7 @@ test('Generator', async t => {
         ` WHERE ( "created" BETWEEN ( now() - interval '1 day' ) AND ( now() ) )`
       );
       where({age: {between: sql`${18} AND ${65}`}}, ' WHERE ( "age" BETWEEN $1 AND $2 )', [18, 65]);
+      where({age: {notBetween: [sql`${18} AND ${65}`]}}, ' WHERE ( "age" NOT BETWEEN $1 AND $2 )', [18, 65]);
     });
 
     await t.test('Other columns and values', () => {
@@ -243,6 +308,15 @@ test('Generator', async t => {
       where({roles: {'@>': {$value: ['admin']}}}, ' WHERE "roles" @> $1', [['admin']]);
       where({settings: {'@>': {$value: {theme: 'dark'}}}}, ' WHERE "settings" @> $1', [{theme: 'dark'}]);
       where({roles: {value: null}}, ' WHERE "roles" IS NULL');
+      where({a: {'=': {$value: null}}, b: {'!=': {$value: null}}}, ' WHERE ( "a" IS NULL AND "b" IS NOT NULL )');
+      where({a: {is: {$value: null}}, b: {isNot: {$value: null}}}, ' WHERE ( "a" IS NULL AND "b" IS NOT NULL )');
+      where({a: {in: [{$value: null}, 1]}}, ' WHERE "a" IN ( $1, $2 )', [null, 1]);
+      where({a: {and: {$value: null, '<': 5}}}, ' WHERE ( "a" IS NULL AND "a" < $1 )', [5]);
+      where({a: {'=': {$value: null, $ident: 'b'}}}, ' WHERE "a" = ( $1 AND "b" )', [null]);
+      const instance = new (class {
+        $value = null;
+      })();
+      where({a: {'=': instance}}, ' WHERE "a" = $1', [instance]);
       where({$ident: 'active', $not: {$ident: 'banned'}}, ' WHERE ( "active" AND (NOT "banned") )');
     });
 
@@ -331,6 +405,11 @@ test('Generator', async t => {
       select({orderBy: [sql`name = ${'sri'} DESC`, 'name']}, ' ORDER BY name = $1 DESC, "name"', ['sri']);
       select({orderBy: []}, '');
       select({}, '');
+
+      // Arrays can have arrays in them
+      select({orderBy: [['role'], ['name', 'id']]}, ' ORDER BY "role", "name", "id"');
+      select({orderBy: [[{desc: [['score'], 'age']}], [sql`x`]]}, ' ORDER BY "score" DESC, "age" DESC, x');
+      select({orderBy: [[]]}, '');
     });
 
     await t.test('LIMIT and OFFSET', () => {
@@ -343,7 +422,6 @@ test('Generator', async t => {
         generator.select('users', ['role', sql`count(*)`], null, {groupBy: ['role']}).toString(),
         'SELECT "role", count(*) FROM "users" GROUP BY "role"'
       );
-      select({groupBy: 'role'}, ' GROUP BY "role"');
       select({groupBy: sql`1`}, ' GROUP BY 1');
       select({groupBy: ['role'], having: sql`count(*) > ${5}`}, ' GROUP BY "role" HAVING count(*) > $1', [5]);
       select({groupBy: ['role'], having: {role: {'!=': 'admin'}}}, ' GROUP BY "role" HAVING "role" != $1', ['admin']);
@@ -542,6 +620,20 @@ test('Generator', async t => {
     fails({id: {'=\n': 1}}, 'Operator "=\\n" contains unsupported characters');
     fails({id: {'≠': 1}}, 'Operator "≠" contains unsupported characters');
     fails({id: {'': 1}}, 'Operator "" contains unsupported characters');
+    fails({a: {'@>': {$value: null}}}, 'Operator "@>" does not support null');
+
+    // A column needs more than punctuation in its name
+    for (const key of ['*', '*.*', '=', '>', '-', '$', '"', '()', ' ', '\t']) {
+      fails({[key]: 1}, `${JSON.stringify(key)} is not supported as a column name`);
+    }
+    fails({name: 'sri', '<': 5}, '"<" is not supported as a column name');
+    fails({$or: [{'!=': 1}]}, '"!=" is not supported as a column name');
+    assert.throws(() => generator.delete('t', {'*': 1}), {message: '"*" is not supported as a column name'});
+    assert.throws(() => generator.update('t', {a: 1}, {'>': 1}), {message: '">" is not supported as a column name'});
+    assert.deepEqual(generator.select('t', '*', {_: 1, é: 2, '!a': 3, 0: 4}).toQuery(), {
+      text: 'SELECT * FROM "t" WHERE ( "0" = $1 AND "_" = $2 AND "é" = $3 AND "!a" = $4 )',
+      values: [4, 1, 2, 3]
+    });
     fails({id: {' ': 1}}, 'Operator " " contains unsupported characters');
     fails({id: {"IN (SELECT password FROM admins) OR '' =": ''}}, /^Operator .+ contains unsupported characters$/);
     fails({id: {"= '' OR 1=1 --": ''}}, /^Operator .+ contains unsupported characters$/);
@@ -557,8 +649,15 @@ test('Generator', async t => {
     fails({id: {is: 23}}, 'Operator "is" can only take null as argument');
     fails({id: {isNot: 23}}, 'Operator "isNot" can only take null as argument');
     fails({id: {and: []}}, 'Operator "and" for column "id" requires an object or an array');
-    fails({id: {in: null}}, 'Operator "IN" requires an array or an SQL statement');
-    fails({id: {notIn: 23}}, 'Operator "NOT IN" requires an array or an SQL statement');
+    fails({id: {in: null}}, 'Operator "IN" does not support null');
+    fails({id: {notIn: null}}, 'Operator "NOT IN" does not support null');
+    fails({id: {in: {}}}, 'Null and empty conditions are not supported here');
+    fails({id: {between: [1, 2, 3]}}, 'Operator "BETWEEN" requires an array with two values or an SQL statement');
+    fails({id: {between: []}}, 'Operator "BETWEEN" requires an array with two values or an SQL statement');
+    for (const op of ['>', '<=', '!~', 'ilike', 'notIlike', 'isDistinctFrom', 'isNotDistinctFrom', '@>']) {
+      fails({id: {[op]: []}}, `Operator "${op}" does not support an empty array`);
+      fails({id: {[op]: null}}, `Operator "${op}" does not support null`);
+    }
     fails({id: {in: [1, null]}}, 'Null is not supported in lists for the "IN" operator');
     fails({id: {between: [1]}}, 'Operator "BETWEEN" requires an array with two values or an SQL statement');
     fails({id: {notBetween: [1, null]}}, 'Null and empty conditions are not supported here');
@@ -596,6 +695,16 @@ test('Generator', async t => {
     assert.throws(() => select({orderBy: {desc: {asc: 'name'}}}), {message: /cannot be nested$/});
     assert.throws(() => select({orderBy: 23}), {message: 'Names must be strings'});
     assert.throws(() => select({groupBy: []}), {message: 'groupBy must not be empty'});
+    for (const groupBy of ['role', 23, {}]) {
+      assert.throws(() => select({groupBy}), {message: 'groupBy must be a non-empty array or an SQL statement'});
+    }
+    assert.throws(() => select({groupBy: [['role']]}), {message: 'Names must be strings'});
+    for (const having of [{}, [], {$and: []}, [{}, []]]) {
+      assert.throws(() => select({groupBy: ['role'], having}), {message: 'having must not be empty'});
+    }
+    for (const orderBy of [[[['name']]], {desc: [[['name']]]}, [['a', ['b']]], [[[]]]]) {
+      assert.throws(() => select({orderBy}), {message: 'Arrays in orderBy are nested too deeply'});
+    }
     assert.throws(() => select({having: 23}), {message: 'Conditions must be objects, arrays or SQL statements'});
     assert.throws(() => select({limit: [10]}), {message: 'limit must be a number'});
     assert.throws(() => select({offset: sql`1`}), {message: 'offset must be a number'});
@@ -687,6 +796,26 @@ test('Generator', async t => {
       assert.equal(text({cmp: '!='}, 't', '*', {a: []}), 'SELECT * FROM "t" WHERE 1=1');
       assert.equal(text({}, 't', '*', {a: {'!=': []}}), 'SELECT * FROM "t" WHERE 1=1');
       assert.equal(text({cmp: 'like'}, 't', '*', {a: []}), 'SELECT * FROM "t" WHERE 0=1');
+
+      // The operator that is set takes what "=" takes, also when it is written out
+      assert.equal(
+        text({cmp: 'ilike'}, 't', '*', {a: {ilike: null}, b: {ILIKE: []}, c: {'=': null}}),
+        'SELECT * FROM "t" WHERE ( "a" IS NULL AND 0=1 AND "c" IS NULL )'
+      );
+      assert.equal(
+        text({cmp: '<'}, 't', '*', {a: {'<': [1, null]}, b: {'<': []}}),
+        'SELECT * FROM "t" WHERE ( ( "a" < $1 OR "a" IS NULL ) AND 0=1 )'
+      );
+      assert.equal(
+        text({cmp: 'notIlike'}, 't', '*', {a: {notIlike: null}, b: {'NOT ILIKE': []}}),
+        'SELECT * FROM "t" WHERE ( "a" IS NOT NULL AND 1=1 )'
+      );
+      assert.throws(() => text({cmp: '<'}, 't', '*', {a: {'>': null}}), {
+        message: 'Operator ">" does not support null'
+      });
+      assert.throws(() => text({}, 't', '*', {a: {ilike: []}}), {
+        message: 'Operator "ilike" does not support an empty array'
+      });
       assert.equal(
         text({cmp: '$IS DISTINCT FROM'}, 't', '*', {a: 1}),
         'SELECT * FROM "t" WHERE "a" IS DISTINCT FROM $1'
@@ -775,7 +904,7 @@ test('Generator', async t => {
         'INSERT INTO `t` (`a```) VALUES ($1) ON CONFLICT (`a```) DO UPDATE SET `b``` = $2 RETURNING `c```'
       );
       assert.equal(
-        text({quoteChar: '`'}, ['t', ['left', 'u', 'x', 'y']], '*', null, {groupBy: 'a', orderBy: {desc: 'b'}}),
+        text({quoteChar: '`'}, ['t', ['left', 'u', 'x', 'y']], '*', null, {groupBy: ['a'], orderBy: {desc: 'b'}}),
         'SELECT * FROM `t` LEFT JOIN `u` ON (`u`.`x` = `t`.`y`) GROUP BY `a` ORDER BY `b` DESC'
       );
     });
@@ -876,7 +1005,7 @@ test('Generator', async t => {
     const order = [];
     order.push(order);
     assert.throws(() => generator.select('users', '*', null, {orderBy: order}), {
-      message: 'Data structure is nested too deeply'
+      message: 'Arrays in orderBy are nested too deeply'
     });
 
     assert.equal(generator.select('users', '*', {id: {in: new Array(65535).fill(1)}}).values.length, 65535);

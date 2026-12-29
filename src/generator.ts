@@ -17,6 +17,7 @@ interface Config {
 interface Context {
   config: Config;
   depth: number;
+  steps: number;
   values: any[];
 }
 
@@ -51,6 +52,9 @@ interface SelectOptions {
 // Circular data ends here and not in a stack overflow
 const MAX_DEPTH = 100;
 
+// Data that uses the same array in many places is small and not deep, but can ask for any amount of work
+const MAX_STEPS = 16_000_000;
+
 // What PostgreSQL takes at most
 const MAX_VALUES = 65535;
 
@@ -74,6 +78,13 @@ const SELECT_OPTIONS = ['for', 'groupBy', 'having', 'limit', 'offset', 'orderBy'
 // Operators that do more than compare a column with a value
 const SPECIAL = ['and', 'between', 'ident', 'in', 'is', 'is_not', 'not', 'not_between', 'not_in', 'or', 'value'];
 
+// A column has a letter, a digit or an underscore somewhere in its name
+const COLUMN = /[\w\u0080-\uffff]/;
+
+// Operators that can be compared with null: "like", "rlike", "is like" and "is rlike", and the same with "not"
+const LIKE = /^(?:is_)?r?like$/;
+const NOT_LIKE = /^(?:is_)?not_r?like$/;
+
 // An operator is made of words or of symbols, so a key can never bring quotes, parentheses, numbers or names along
 // and be more than an operator. These are the characters PostgreSQL has for operators.
 const SYMBOLS = /^[-+*/<>=~!@#%^&|`?]+$/;
@@ -93,7 +104,7 @@ export class SQLGenerator {
    * Generate `DELETE` statement.
    */
   delete(table: any, where?: any, options?: ReturningOptions): Statement {
-    const c = {config: this._config, depth: 0, values: []};
+    const c = {config: this._config, depth: 0, steps: 0, values: []};
     const o = checkOptions(options, RETURNING_OPTIONS);
     return finish(
       c,
@@ -105,7 +116,7 @@ export class SQLGenerator {
    * Generate `INSERT` statement.
    */
   insert(table: any, data: any, options?: InsertOptions): Statement {
-    const c = {config: this._config, depth: 0, values: []};
+    const c = {config: this._config, depth: 0, steps: 0, values: []};
     const o = checkOptions(options, INSERT_OPTIONS);
     const text = `INSERT INTO ${nameOrSQL(c, table)}${insertData(c, data)}`;
     return finish(c, text + conflictClause(c, o.onConflict) + returningClause(c, o.returning));
@@ -115,14 +126,18 @@ export class SQLGenerator {
    * Generate `SELECT` statement.
    */
   select(table: any, fields?: any, where?: any, options?: SelectOptions): Statement {
-    const c = {config: this._config, depth: 0, values: []};
+    const c = {config: this._config, depth: 0, steps: 0, values: []};
     const o = checkOptions(options, SELECT_OPTIONS);
 
     let text = `SELECT ${selectFields(c, fields)} FROM ${selectTables(c, table)}${conditionsClause(c, 'WHERE', where)}`;
-    if (o.groupBy != null) text += ` GROUP BY ${nameList(c, o.groupBy, 'groupBy')}`;
-    text += conditionsClause(c, 'HAVING', o.having);
+    if (o.groupBy != null) text += ` GROUP BY ${groupBy(c, o.groupBy)}`;
+    if (o.having != null) {
+      const having = conditionsClause(c, 'HAVING', o.having);
+      if (having === '') throw new Error('having must not be empty');
+      text += having;
+    }
     if (o.orderBy != null) {
-      const order = orderBy(c, o.orderBy, '');
+      const order = orderBy(c, o.orderBy, '', 0);
       if (order !== '') text += ` ORDER BY ${order}`;
     }
 
@@ -139,15 +154,17 @@ export class SQLGenerator {
    * Generate `UPDATE` statement.
    */
   update(table: any, set: any, where?: any, options?: ReturningOptions): Statement {
-    const c = {config: this._config, depth: 0, values: []};
+    const c = {config: this._config, depth: 0, steps: 0, values: []};
     const o = checkOptions(options, RETURNING_OPTIONS);
     const text = `UPDATE ${nameOrSQL(c, table)} SET ${assignments(c, set)}`;
     return finish(c, text + conditionsClause(c, 'WHERE', where) + returningClause(c, o.returning));
   }
 }
 
-// A condition that is always true, for a column that still has to be a valid name
+// A condition that is always true, for a column that still has to be a valid name. Checking a name that is not
+// written is work too.
 function always(c: Context, column: string): string {
+  work(c, column.length);
   name(c, column);
   return c.config.sqlTrue === undefined ? '1=1' : embed(c, c.config.sqlTrue);
 }
@@ -157,6 +174,7 @@ function arrayConditions(c: Context, array: any[], useOr: boolean): string {
   let defined = 0;
 
   for (const element of array) {
+    work(c, 1);
     const kind = kindOf(element);
     if (kind === NULL || kind === VALUE) throw new Error('Conditions must be objects, arrays or SQL statements');
 
@@ -183,10 +201,10 @@ function assignments(c: Context, set: any): string {
 }
 
 function between(c: Context, column: string, not: string, value: any): string {
-  const kind = kindOf(value);
   const start = `( ${name(c, column)} ${not}BETWEEN `;
-  if (kind === SQL) return `${start}${embed(c, value)} )`;
-  if (kind !== ARRAY || value.length !== 2) {
+  const range = Array.isArray(value) === true && value.length === 1 ? value[0] : value;
+  if (range instanceof Statement) return `${start}${embed(c, range)} )`;
+  if (kindOf(value) !== ARRAY || value.length !== 2) {
     throw new Error(`Operator "${not}BETWEEN" requires an array with two values or an SQL statement`);
   }
   return `${start}${operand(c, value[0])} AND ${operand(c, value[1])} )`;
@@ -204,6 +222,27 @@ function checkOptions(options: any, known: string[]): Record<string, any> {
     if (known.includes(option) === false) throw new Error(`Unknown option ${show(option)}`);
   }
   return options;
+}
+
+// Where each of the parentheses that open the text, with nothing but whitespace between them, is closed. All in one
+// pass, so that many of them are no more work than one.
+function closing(text: string, first: number): number[] {
+  let leading = 0;
+  for (let i = first; text[i] === '(' || isSpace(text.charCodeAt(i)) === true; i++) if (text[i] === '(') leading++;
+
+  const closes: number[] = [];
+  let depth = 0;
+  for (let i = first; i < text.length; i++) {
+    const char = text[i];
+    if (char === '\\') i++;
+    else if (char === '(') depth++;
+    else if (char === ')') {
+      depth--;
+      if (depth < leading) closes[depth] ??= i;
+      if (depth === 0) break;
+    }
+  }
+  return closes;
 }
 
 // column: value, with the operator from the options. If that is one that excludes, all values of an array have to
@@ -267,12 +306,16 @@ function columnOperator(c: Context, column: string, key: string, value: any): st
       break;
     }
     case 'is':
-      if (value !== null) throw new Error(`Operator ${show(key)} can only take null as argument`);
+      if (isNull(value, kindOf(value)) === false) {
+        throw new Error(`Operator ${show(key)} can only take null as argument`);
+      }
       text = `${name(c, column)} IS NULL`;
       break;
     case 'is_not':
     case 'not':
-      if (value !== null) throw new Error(`Operator ${show(key)} can only take null as argument`);
+      if (isNull(value, kindOf(value)) === false) {
+        throw new Error(`Operator ${show(key)} can only take null as argument`);
+      }
       text = `${name(c, column)} IS NOT NULL`;
       break;
     case 'ident':
@@ -315,18 +358,20 @@ function columnValues(c: Context, column: string, key: string | undefined, value
 
 // An operator that is nothing special
 function comparison(c: Context, column: string, key: string, op: string, value: any): string {
-  const kind = kindOf(value);
+  let kind = kindOf(value);
+  if (isNull(value, kind) === true) kind = NULL;
 
   // One of the values has to match, or all of them for an operator that excludes. Without values that is never true
-  // for the first, and always true for the second.
+  // for the first and always true for the second, for the operators that also know what to do with null.
   if (kind === ARRAY) {
-    const all = excludes(op);
-    if (value.length > 0) return columnValues(c, column, key, value, all === false);
-    return all === true ? always(c, column) : never(c, column);
+    if (value.length > 0) return columnValues(c, column, key, value, excludes(op) === false);
+    const is = nullOperator(c, op);
+    if (is === undefined) throw new Error(`Operator ${show(key)} does not support an empty array`);
+    return is === 'IS NULL' ? never(c, column) : always(c, column);
   }
 
   if (kind === NULL) {
-    const is = nullOperator(op);
+    const is = nullOperator(c, op);
     if (is === undefined) throw new Error(`Operator ${show(key)} does not support null`);
     return `${name(c, column)} ${is}`;
   }
@@ -480,11 +525,12 @@ function embed(c: Context, statement: Statement): string {
 
 function enter(c: Context): void {
   if (++c.depth > MAX_DEPTH) throw new Error('Data structure is nested too deeply');
+  work(c, 1);
 }
 
 // Operators that say what a value must not be
 function excludes(op: string): boolean {
-  return op === '<>' || op === 'is_distinct_from' || op.startsWith('!') || op.startsWith('not_');
+  return op === '<>' || op === 'is_distinct_from' || op.startsWith('!') || op.startsWith('not_') || NOT_LIKE.test(op);
 }
 
 // A NUL that was not written for a value would shift all values that follow it
@@ -500,11 +546,19 @@ function forClause(c: Context, value: any): string {
   throw new Error('for must be "update" or an SQL statement');
 }
 
+// Names or SQL to group by
+function groupBy(c: Context, value: any): string {
+  if (value instanceof Statement) return embed(c, value);
+  if (Array.isArray(value) === false) throw new Error('groupBy must be a non-empty array or an SQL statement');
+  return nameList(c, value, 'groupBy');
+}
+
 // column IN ( value, ... )
 function inList(c: Context, column: string, not: string, value: any): string {
   const kind = kindOf(value);
-  if (kind === SQL) return `${name(c, column)} ${not}IN ( ${embed(c, value)} )`;
-  if (kind !== ARRAY) throw new Error(`Operator "${not}IN" requires an array or an SQL statement`);
+  if (kind === NULL) throw new Error(`Operator "${not}IN" does not support null`);
+  if (kind === SQL) return `${name(c, column)} ${not}IN ( ${unwrap(embed(c, value))} )`;
+  if (kind !== ARRAY) return `${name(c, column)} ${not}IN ( ${operand(c, value)} )`;
   if (value.length === 0) return not === '' ? never(c, column) : always(c, column);
 
   let text = '';
@@ -560,6 +614,15 @@ function insertRows(c: Context, rows: any[]): string {
   }
 
   return ` (${names}) VALUES ${values}`;
+}
+
+// A value that is null is compared like null
+function isNull(value: any, kind: number): boolean {
+  return kind === NULL || (kind === OBJECT && value.$value === null && Object.keys(value).length === 1);
+}
+
+function isSpace(code: number): boolean {
+  return code === 32 || (code >= 9 && code <= 13);
 }
 
 // [table, column, column of the first table, ...], with the type of the join in front if there is one
@@ -654,16 +717,19 @@ function nameOrSQL(c: Context, value: any): string {
   return value instanceof Statement ? embed(c, value) : name(c, value);
 }
 
-// A condition that is never true, for a column that still has to be a valid name
+// A condition that is never true, for a column that still has to be a valid name, see "always"
 function never(c: Context, column: string): string {
+  work(c, column.length);
   name(c, column);
   return c.config.sqlFalse === undefined ? '0=1' : embed(c, c.config.sqlFalse);
 }
 
 // What comparing with NULL means for an operator, if it means anything
-function nullOperator(op: string): string | undefined {
-  if (op === '=' || op === 'like') return 'IS NULL';
-  if (op === '!=' || op === '<>' || op === 'not_like') return 'IS NOT NULL';
+function nullOperator(c: Context, op: string): string | undefined {
+  // The operator from the options is the one that says if something is the same
+  if (keyword(op) === c.config.cmp) return c.config.excludes === true ? 'IS NOT NULL' : 'IS NULL';
+  if (op === '=' || LIKE.test(op) === true) return 'IS NULL';
+  if (op === '!=' || op === '<>' || NOT_LIKE.test(op) === true) return 'IS NOT NULL';
   return undefined;
 }
 
@@ -715,14 +781,13 @@ function operator(key: string): string {
   return words;
 }
 
-function orderBy(c: Context, value: any, direction: string): string {
-  enter(c);
-
+function orderBy(c: Context, value: any, direction: string, arrays: number): string {
   let text = '';
   const kind = kindOf(value);
   if (kind === ARRAY) {
+    if (arrays === 2) throw new Error('Arrays in orderBy are nested too deeply');
     for (const element of value) {
-      const sql = orderBy(c, element, direction);
+      const sql = orderBy(c, element, direction, arrays + 1);
       if (sql !== '') text += text === '' ? sql : `, ${sql}`;
     }
   } else if (kind === OBJECT) {
@@ -731,20 +796,22 @@ function orderBy(c: Context, value: any, direction: string): string {
     if (direction !== '' || keys.length !== 1 || (key !== 'asc' && key !== 'desc')) {
       throw new Error('Objects in orderBy must have exactly one key, "asc" or "desc", and cannot be nested');
     }
-    text = orderBy(c, value[key], key === 'asc' ? ' ASC' : ' DESC');
+    text = orderBy(c, value[key], key === 'asc' ? ' ASC' : ' DESC', 0);
   } else if (kind === SQL) {
     text = embed(c, value) + direction;
   } else {
     text = name(c, value) + direction;
   }
 
-  c.depth--;
   return text;
 }
 
 // key: value
 function pair(c: Context, key: string, value: any): string | undefined {
   if (key.length > 1 && key.startsWith('$')) return conditionOperator(c, key, value);
+
+  // A key that is only punctuation is "*", or an operator that lost its column
+  if (key !== '' && COLUMN.test(key) === false) throw new Error(`${show(key)} is not supported as a column name`);
   return columnCondition(c, key, value);
 }
 
@@ -805,4 +872,33 @@ function selectTables(c: Context, tables: any): string {
 // For error messages: the start of a name, on one line
 function show(value: string): string {
   return JSON.stringify(value.slice(0, 60));
+}
+
+// SQL for a list can have parentheses of its own, which are removed: pair by pair, for as long as the first one of
+// what is left is closed by the last one. A backslash hides the character that follows it.
+function unwrap(text: string): string {
+  let start = 0;
+  let end = text.length;
+  let closes: number[] | undefined;
+
+  for (let level = 0; ; level++) {
+    let i = start;
+    let j = end;
+    while (i < j && isSpace(text.charCodeAt(i)) === true) i++;
+    while (j > i && isSpace(text.charCodeAt(j - 1)) === true) j--;
+    if (j - i < 2 || text[i] !== '(' || text[j - 1] !== ')') break;
+
+    // Without another closing parenthesis in between there is nothing the first one could be closed by
+    if (text.lastIndexOf(')', j - 2) > i && (closes ??= closing(text, i))[level] !== j - 1) break;
+    start = i + 1;
+    end = j - 1;
+  }
+
+  if (start === end) throw new Error('SQL statements must not be empty');
+  return text.slice(start, end);
+}
+
+// Nothing limits data that turns into no SQL and no values, other than counting what is done with it
+function work(c: Context, steps: number): void {
+  if ((c.steps += steps) > MAX_STEPS) throw new Error('Data structure is too large');
 }

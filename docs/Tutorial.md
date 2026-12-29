@@ -299,7 +299,8 @@ generator.select('users', '*', {role: {in: []}});
 generator.select('users', '*', {role: {notIn: []}});
 ```
 
-A statement makes a subquery, and it does not matter if it was written or generated.
+A statement makes a subquery, and it does not matter if it was written or generated. Parentheses around it are
+removed, the list has its own.
 
 ```js
 // SELECT * FROM "users" WHERE "id" IN ( SELECT user_id FROM posts WHERE score > $1 )
@@ -495,7 +496,7 @@ generator.select('users', '*', null, {orderBy: 'id', limit: 10, offset: 20});
 
 ### GROUP BY and HAVING
 
-`groupBy` takes a column name, an array of them, or SQL.
+`groupBy` takes an array of column names, or SQL.
 
 ```js
 // SELECT "role", count(*) FROM "users" GROUP BY "role"
@@ -510,7 +511,7 @@ generator.select('users', [sql`extract(year FROM created)`, sql`count(*)`], null
 ```js
 // SELECT "role" FROM "users" GROUP BY "role" HAVING count(*) > $1
 // [5]
-generator.select('users', ['role'], null, {groupBy: 'role', having: sql`count(*) > ${5}`});
+generator.select('users', ['role'], null, {groupBy: ['role'], having: sql`count(*) > ${5}`});
 ```
 
 ### FOR
@@ -848,7 +849,9 @@ generator.select('users', '*', {name: String(body.name), password: String(body.p
 ```
 
 Data structures can be nested 100 levels deep, which circular structures exceed, and a statement can have 65535
-values, which is what PostgreSQL takes. Both are an exception.
+values, which is what PostgreSQL takes. Data that uses the same array or object in many places is neither deep nor
+large, but can ask for a statement of any size, so one that takes more than 16 million steps to walk is too large.
+All three are an exception.
 
 ## Generator Options
 
@@ -994,15 +997,25 @@ The notation is the one [Mojo::Pg](https://metacpan.org/pod/Mojo::Pg) users know
 | `dialect => 'SQLite'`                   | `dialect: 'sqlite'`                             |
 | `sqltrue => 'TRUE'`                     | `` sqlTrue: sql`TRUE` ``                        |
 
-And a few things are different, because they can be:
+Apart from the notation the generator does what the original does, and the tests of the original are run against it.
+These are the exceptions, each with its reason:
 
-- Columns are in the order they have in the object, and not sorted.
+- Columns are in the order they have in the object and not sorted, because objects have an order in JavaScript.
 - Names are always quoted, with `"` and parts separated by a dot unless the [options](#generator-options) say
-  otherwise.
-- The options `case`, `bindtype` and `array_datatypes` are not there. Arrays in `insert` and `update` are always values.
+  otherwise, so quoting cannot be turned off by accident. The options `case`, `bindtype` and `array_datatypes` are not
+  there, and arrays in `insert` and `update` are always values.
 - There is one space between clauses where the original has two.
-- What to order by is always the `orderBy` option, and never the fourth argument itself.
-- Keys never call functions, and a string in a list of values is never an operator.
-- An operator that excludes, like `!=` or `notLike`, has to match all values of an array, and not one of them.
-- SQL that is combined with other conditions gets parentheses.
-- `ON CONFLICT DO NOTHING` is `onConflict: 'nothing'`, and `null` is an option that is not set.
+- What to order by is always the `orderBy` option and never the fourth argument itself, which is an object already.
+- Keys never call functions, so there is no `-lower`, `-bool` or `-nest`, and a key that comes from somewhere else
+  cannot choose one. A string in a list of values is never an operator either.
+- There is no `-json`. Objects are values, and encoding them is up to the database driver.
+- An operator that excludes, like `!=` or `notLike`, has to match all values of an array, and not one of them, which
+  would always be true.
+- SQL that is combined with other conditions gets parentheses, so an `OR` in it does not reach what is around it.
+- `ON CONFLICT DO NOTHING` is `onConflict: 'nothing'`, because `null` is an option that is not set.
+- Names are strings. A number is not a name, and an empty string is not the same as leaving something out, there are
+  `null` and `undefined` for that.
+- Rows to insert are objects. Objects are values too, so a list of values without columns could not be told from a
+  list of rows. There are no `where` and `values` methods.
+- An operator is a word or made of symbols, so a key cannot carry SQL.
+- Joins follow the first table also when there are more tables, since that is the table they are joined with.
