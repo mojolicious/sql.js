@@ -141,3 +141,20 @@ GitHub Actions will publish the package to npm.
 If you have any questions the documentation might not yet answer, don't hesitate to ask in the
 [Forum](https://github.com/mojolicious/mojo.js/discussions), on [Matrix](https://matrix.to/#/#mojo:matrix.org), or
 [IRC](https://web.libera.chat/#mojo).
+
+## Thanks
+
+To Nathan Wiger, Matt S Trout and everyone else who made [SQL::Abstract](https://metacpan.org/pod/SQL::Abstract). The
+idea, the notation and the behavior of the statement generator are theirs. It is a port of
+[SQL::Abstract::XS](https://github.com/mojolicious/sql-abstract-xs), which was written by following their code, and
+includes the PostgreSQL features of [SQL::Abstract::Pg](https://metacpan.org/pod/SQL::Abstract::Pg).
+
+## License
+
+Copyright (C) 2022-2026, Sebastian Riedel.
+
+This program is free software, you can redistribute it and/or modify it under the same terms as Perl itself. That is
+either the GNU General Public License, version 1 or later, or the Artistic License, see [LICENSE](LICENSE).
+
+The statement generator follows the code of SQL::Abstract, which is copyright (C) 2001-2026 by Nathan Wiger and the
+SQL::Abstract contributors, and available under the same terms.

@@ -9,7 +9,7 @@
     "sql"
   ],
   "author": "Sebastian Riedel <kraih@mojolicious.org>",
-  "license": "MIT",
+  "license": "Artistic-1.0-Perl OR GPL-1.0-or-later",
   "repository": {
     "type": "git",
     "url": "git+https://github.com/mojolicious/sql.js.git"

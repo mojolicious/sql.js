@@ -5,6 +5,11 @@ This package strictly follows [Semantic Versioning](https://semver.org).
 
 ## v3.0.1 (unreleased)
 
+### License
+
+  * Changed the license from MIT to the same terms as Perl itself (`Artistic-1.0-Perl OR GPL-1.0-or-later`), because
+    `SQLGenerator` follows the code of [SQL::Abstract](https://metacpan.org/pod/SQL::Abstract).
+
 ## v3.0.0 (2026-12-29)
 
 ### Breaking Changes
