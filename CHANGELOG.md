@@ -10,6 +10,12 @@ This package strictly follows [Semantic Versioning](https://semver.org).
   * Changed the license from MIT to the same terms as Perl itself (`Artistic-1.0-Perl OR GPL-1.0-or-later`), because
     `SQLGenerator` follows the code of [SQL::Abstract](https://metacpan.org/pod/SQL::Abstract).
 
+### Bug Fixes
+
+  * Fixed inserts with many rows, and empty arrays in `orderBy`, taking time or memory that no limit counted. An insert
+    with very many rows that leave out most of very many columns is an error now.
+  * Improved documentation to explain how to use data from outside as a value in conditions.
+
 ## v3.0.0 (2026-12-29)
 
 ### Breaking Changes

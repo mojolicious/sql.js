@@ -596,7 +596,10 @@ function insertRows(c: Context, rows: any[]): string {
   const columns = new Set<string>();
   for (const row of rows) {
     if (kindOf(row) !== OBJECT) throw new Error('Rows to insert must all be objects');
-    for (const column of Object.keys(row)) columns.add(column);
+    for (const column of Object.keys(row)) {
+      work(c, column.length + 1);
+      columns.add(column);
+    }
   }
   if (columns.size === 0) throw new Error('No values to insert');
 
@@ -607,6 +610,7 @@ function insertRows(c: Context, rows: any[]): string {
   for (const row of rows) {
     let text = '';
     for (const column of columns) {
+      work(c, column.length + 1);
       if (text !== '') text += ', ';
       text += Object.hasOwn(row, column) ? dataValue(c, row[column]) : 'DEFAULT';
     }
@@ -782,6 +786,8 @@ function operator(key: string): string {
 }
 
 function orderBy(c: Context, value: any, direction: string, arrays: number): string {
+  work(c, 1);
+
   let text = '';
   const kind = kindOf(value);
   if (kind === ARRAY) {

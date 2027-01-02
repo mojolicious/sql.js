@@ -94,6 +94,39 @@ test('Hardening', async t => {
     fails(() => sqlite.select('t', '*', {a: {in: numbers(65535)}}, {offset: 1}), tooMany);
   });
 
+  // Small data that asks for a lot of work or memory, and that the limit for values does not stop
+  await t.test('Work that leaves nothing behind', () => {
+    const none = new Array(10000).fill([]);
+    fails(() => where(new Array(10000).fill(none)), tooLarge);
+    const orderBy = new Array(100).fill(new Array(100).fill({desc: none}));
+    fails(() => generator.select('t', '*', null, {orderBy}), tooLarge);
+
+    const row = Object.fromEntries(numbers(10000).map(n => [`k${n}`, 1]));
+    fails(() => generator.insert('t', new Array(1000).fill(row)), tooLarge);
+    const own = numbers(10000).map(n => ({[`k${n}`]: 1}));
+    fails(() => generator.insert('t', own), tooLarge);
+
+    const long = 'x'.repeat(1_000_000);
+    fails(() => generator.insert('t', [{[long]: 1}, ...new Array(100).fill({a: 1})]), tooLarge);
+
+    // The largest insert PostgreSQL takes, with the longest names it has
+    const names = numbers(15).map(n => `c${String(n).padStart(62, '0')}`);
+    const largest = new Array(4369).fill(Object.fromEntries(names.map(name => [name, 1])));
+    assert.equal(generator.insert('t', largest).values.length, 65535);
+  });
+
+  await t.test('Data from outside is a value with $value', () => {
+    for (const data of [{'= 0 OR 1 =': 1}, {'>': 0}, {$or: [{a: 1}]}, {$ident: 'b'}, ['and', 10], [], {}]) {
+      const value = {$value: data};
+      const same = (conditions, sql, values = [data]) =>
+        assert.deepEqual(where(conditions), {text: `SELECT * FROM "t" WHERE ${sql}`, values});
+      same({a: value}, '"a" = $1');
+      same({a: {'>': value}}, '"a" > $1');
+      same({a: {in: [value]}}, '"a" IN ( $1 )');
+      same({a: {between: [value, value]}}, '( "a" BETWEEN $1 AND $2 )', [data, data]);
+    }
+  });
+
   await t.test('Objects are values and never asked for anything', () => {
     let calls = 0;
     class Loud {

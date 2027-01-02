@@ -327,15 +327,15 @@ generator.select('users', '*', {created: {between: [sql`now() - interval '1 day'
 
 ### Other Columns
 
-A value is always a value. To compare with another column use `ident`.
+A string is always a value. To compare with another column use `ident`.
 
 ```js
 // SELECT * FROM "users" WHERE ( "updated" > "created" AND "name" = "nickname" )
 generator.select('users', '*', {updated: {'>': {$ident: 'created'}}, name: {ident: 'nickname'}});
 ```
 
-And `value` is for a value that would be taken for something else, like an array for a column with an array type, or
-an object for one with JSON.
+And `value` is for a value that would be taken for something else, like an array for a column with an array type, an
+object for one with JSON, or [data that could be anything](#security).
 
 ```js
 // SELECT * FROM "users" WHERE "roles" = $1
@@ -548,7 +548,7 @@ generator.insert('users', {name: 'sri', deleted: null, created: sql`now()`, scor
 
 Everything else is a value, whatever it looks like. Arrays and objects are passed on to the database driver as they
 are, and the operators of conditions mean nothing here. That makes it safe to insert data that came from somewhere
-else.
+else, as long as you choose the columns.
 
 ```js
 // INSERT INTO "users" ("name", "roles", "settings") VALUES ($1, $2, $3)
@@ -848,10 +848,19 @@ generator.select('users', '*', {name: body.name, password: body.password});
 generator.select('users', '*', {name: String(body.name), password: String(body.password)});
 ```
 
+Or use `$value`, which makes a value of everything, also after an operator and in the lists of `in` and `between`.
+
+```js
+// SELECT * FROM "users" WHERE "id" = $1
+// [{'>': 0}]
+generator.select('users', '*', {id: {$value: {'>': 0}}});
+```
+
 Data structures can be nested 100 levels deep, which circular structures exceed, and a statement can have 65535
 values, which is what PostgreSQL takes. Data that uses the same array or object in many places is neither deep nor
 large, but can ask for a statement of any size, so one that takes more than 16 million steps to walk is too large.
-All three are an exception.
+Names count with their length where they have to be looked at again and again, like for every row of an
+[INSERT](#many-rows). All three are an exception.
 
 ## Generator Options
 

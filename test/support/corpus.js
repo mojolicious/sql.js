@@ -5465,6 +5465,12 @@ export default [
         values: []
       },
       {
+        perl: "select(['a', [-left => 'b', 'b.c' => 'a.d', e => 'f']])",
+        js: g => g.select(['a', ['left', 'b', 'b.c', 'a.d', 'e', 'f']]),
+        sql: 'SELECT * FROM "a" LEFT JOIN "b" ON ("b"."c" = "a"."d" AND "b"."e" = "a"."f")',
+        values: []
+      },
+      {
         perl: "insert('t', {a => 1}, {returning => 'a;b'})",
         js: g => g.insert('t', {a: 1}, {returning: 'a;b'}),
         sql: 'INSERT INTO "t" ("a") VALUES (?) RETURNING "a;b"',
@@ -5762,6 +5768,12 @@ export default [
         perl: "select(['a', ['b', 'c;d' => 'e']])",
         js: g => g.select(['a', ['b', 'c;d', 'e']]),
         sql: 'SELECT * FROM `a` JOIN `b` ON (`b`.`c;d` = `a`.`e`)',
+        values: []
+      },
+      {
+        perl: "select(['a', [-left => 'b', 'b.c' => 'a.d', e => 'f']])",
+        js: g => g.select(['a', ['left', 'b', 'b.c', 'a.d', 'e', 'f']]),
+        sql: 'SELECT * FROM `a` LEFT JOIN `b` ON (`b`.`c` = `a`.`d` AND `b`.`e` = `a`.`f`)',
         values: []
       },
       {
@@ -6065,6 +6077,12 @@ export default [
         values: []
       },
       {
+        perl: "select(['a', [-left => 'b', 'b.c' => 'a.d', e => 'f']])",
+        js: g => g.select(['a', ['left', 'b', 'b.c', 'a.d', 'e', 'f']]),
+        sql: 'SELECT * FROM [a] LEFT JOIN [b] ON ([b].[c] = [a].[d] AND [b].[e] = [a].[f])',
+        values: []
+      },
+      {
         perl: "insert('t', {a => 1}, {returning => 'a;b'})",
         js: g => g.insert('t', {a: 1}, {returning: 'a;b'}),
         sql: 'INSERT INTO [t] ([a]) VALUES (?) RETURNING [a;b]',
@@ -6362,6 +6380,12 @@ export default [
         perl: "select(['a', ['b', 'c;d' => 'e']])",
         js: g => g.select(['a', ['b', 'c;d', 'e']]),
         sql: 'SELECT * FROM "a" JOIN "b" ON ("b"."c;d" = "a"."e")',
+        values: []
+      },
+      {
+        perl: "select(['a', [-left => 'b', 'b.c' => 'a.d', e => 'f']])",
+        js: g => g.select(['a', ['left', 'b', 'b.c', 'a.d', 'e', 'f']]),
+        sql: 'SELECT * FROM "a" LEFT JOIN "b" ON ("b"."c" = "a"."d" AND "b"."e" = "a"."f")',
         values: []
       },
       {
@@ -6669,6 +6693,14 @@ export default [
         sql: 'SELECT * FROM "a" JOIN "b" ON ("b"."c;d" = "a"."e")',
         values: [],
         original: {sql: 'SELECT * FROM "a" JOIN "b" ON ("b.c;d" = "a.e")', values: []},
+        reason: 'joins'
+      },
+      {
+        perl: "select(['a', [-left => 'b', 'b.c' => 'a.d', e => 'f']])",
+        js: g => g.select(['a', ['left', 'b', 'b.c', 'a.d', 'e', 'f']]),
+        sql: 'SELECT * FROM "a" LEFT JOIN "b" ON ("b"."b.c" = "a"."a.d" AND "b"."e" = "a"."f")',
+        values: [],
+        original: {sql: 'SELECT * FROM "a" LEFT JOIN "b" ON ("b.b.c" = "a.a.d" AND "b.e" = "a.f")', values: []},
         reason: 'joins'
       },
       {
