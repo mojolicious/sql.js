@@ -3,6 +3,8 @@
 
 This package strictly follows [Semantic Versioning](https://semver.org).
 
+## v3.0.2 (unreleased)
+
 ## v3.0.1 (2027-01-02)
 
 ### License
